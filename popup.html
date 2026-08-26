@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+  <head>
+    <style>
+      body {
+        font-family: Arial;
+        width: 320px;
+        padding: 10px;
+        font-size: 14px;
+      }
+
+      #listView {
+        max-height: 500px; /* 👈 quan trọng */
+        overflow: hidden; /* tránh scroll toàn popup */
+        padding-top: 10px;
+        padding-bottom: 20px;
+        overflow-y: auto; /* 👈 bật scroll dọc */
+        padding-right: 5px;
+      }
+
+      .tabs {
+        display: flex;
+        gap: 5px;
+        margin-bottom: 10px;
+      }
+
+      .tab {
+        flex: 1;
+        padding: 6px;
+        cursor: pointer;
+        text-align: center;
+        border-radius: 5px;
+        background: #eee;
+      }
+
+      .active {
+        background: #222;
+        color: white;
+      }
+
+      .item {
+        margin-bottom: 8px;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      .card {
+        padding: 20px;
+        text-align: center;
+        border: 1px solid #ddd;
+        border-radius: 8px;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="tabs">
+      <div id="tabList" class="tab active">List</div>
+      <div id="tabFlash" class="tab">Flashcard</div>
+      <div id="tabSettings" class="tab">Settings</div>
+    </div>
+
+    <div id="listView"></div>
+    <div id="flashView" style="display: none"></div>
+    <div id="settingsView" style="display: none; padding: 10px"></div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

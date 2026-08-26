@@ -1,0 +1,252 @@
+let panel = null;
+let askIcon = null;
+let selectedText = "";
+
+function removePanel() {
+  if (panel) {
+    panel.remove();
+    panel = null;
+  }
+}
+
+function removeIcon() {
+  if (askIcon) {
+    askIcon.remove();
+    askIcon = null;
+  }
+}
+
+document.addEventListener("mouseup", (e) => {
+  if (panel?.contains(e.target) || askIcon?.contains(e.target)) return;
+
+  const text = window.getSelection().toString().trim();
+
+  if (!text) {
+    removePanel();
+    removeIcon();
+    return;
+  }
+
+  selectedText = text;
+
+  const selection = window.getSelection();
+  if (!selection.rangeCount) return;
+
+  const range = selection.getRangeAt(0);
+  const rect = range.getBoundingClientRect();
+
+  removeIcon();
+  removePanel();
+
+  // =========================
+  // 🎯 GRAMMARLY STYLE ICON
+  // =========================
+  askIcon = document.createElement("div");
+
+  askIcon.innerHTML = `
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Z"
+        fill="url(#grad)"/>
+      <path d="M8 12l2.5 2.5L16 9"
+        stroke="white" stroke-width="2.2"
+        stroke-linecap="round" stroke-linejoin="round"/>
+      <defs>
+        <linearGradient id="grad" x1="0" y1="0" x2="24" y2="24">
+          <stop stop-color="#00C2FF"/>
+          <stop offset="1" stop-color="#7C4DFF"/>
+        </linearGradient>
+      </defs>
+    </svg>
+  `;
+
+  askIcon.style.cssText = `
+    position: absolute;
+    left: ${rect.right + window.scrollX + 8}px;
+    top: ${rect.top + window.scrollY}px;
+
+    width: 34px;
+    height: 34px;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    background: linear-gradient(135deg, #00C2FF, #7C4DFF);
+    border-radius: 10px;
+
+    cursor: pointer;
+    z-index: 9999999;
+
+    box-shadow: 0 10px 25px rgba(0,0,0,0.25);
+    backdrop-filter: blur(10px);
+
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+  `;
+
+  askIcon.addEventListener("mouseenter", () => {
+    askIcon.style.transform = "scale(1.08)";
+  });
+
+  askIcon.addEventListener("mouseleave", () => {
+    askIcon.style.transform = "scale(1)";
+  });
+
+  askIcon.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    showPanel(rect);
+  });
+
+  document.body.appendChild(askIcon);
+});
+
+// =========================
+// 🎯 PANEL (MODERN VERSION)
+// =========================
+function showPanel(rect) {
+  removePanel();
+
+  panel = document.createElement("div");
+
+  panel.style.cssText = `
+  position: absolute;
+  left: ${rect.right + window.scrollX + 8}px;
+  top: ${rect.top + window.scrollY + 42}px;
+
+  width: 240px;
+
+  background: #ffffff;
+  border: 1px solid rgba(0,0,0,0.08);
+
+  padding: 10px;
+  border-radius: 12px;
+
+  z-index: 9999999;
+
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  box-shadow: 0 12px 30px rgba(0,0,0,0.12);
+`;
+
+  const makeInput = (placeholder) => {
+    const input = document.createElement("input");
+    input.placeholder = placeholder;
+    input.style.cssText = `
+  padding: 8px;
+  border-radius: 8px;
+
+  border: 1px solid rgba(0,0,0,0.1);
+  outline: none;
+
+  background: #fff;
+  color: #111;
+
+  font-size: 13px;
+`;
+
+    input.addEventListener("focus", () => {
+      input.style.border = "1px solid #7C4DFF";
+    });
+    return input;
+  };
+
+  const meaningInput = makeInput("Meaning...");
+  const posInput = makeInput("Type (noun/verb/adj...)");
+
+  const categorySelect = document.createElement("select");
+  categorySelect.style.cssText = `
+  padding: 8px;
+  border-radius: 8px;
+
+  border: 1px solid rgba(0,0,0,0.1);
+
+  background: #fff;
+  color: #111;
+
+  font-size: 13px;
+  outline: none;
+`;
+
+  chrome.storage.local.get(["categories"], (res) => {
+    const categories = res.categories || ["default"];
+    categories.forEach((c) => {
+      const opt = document.createElement("option");
+      opt.value = c;
+      opt.innerText = c;
+      categorySelect.appendChild(opt);
+    });
+  });
+
+  const btn = document.createElement("button");
+  btn.innerText = "Save";
+
+  btn.style.cssText = `
+  padding: 8px;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+
+  background: linear-gradient(135deg, #00C2FF, #7C4DFF);
+  color: white;
+
+  font-weight: 600;
+  font-size: 13px;
+
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+
+  box-shadow: 0 6px 14px rgba(124,77,255,0.25);
+`;
+
+  btn.addEventListener("mouseenter", () => {
+    btn.style.transform = "scale(1.02)";
+    btn.style.boxShadow = "0 8px 18px rgba(124,77,255,0.35)";
+  });
+
+  btn.addEventListener("mouseleave", () => {
+    btn.style.transform = "scale(1)";
+    btn.style.boxShadow = "0 6px 14px rgba(124,77,255,0.25)";
+  });
+
+  btn.addEventListener("mousedown", (ev) => {
+    ev.preventDefault();
+
+    chrome.storage.local.get(["vocab"], (res) => {
+      const vocab = res.vocab || [];
+
+      const existsFun = (item) =>
+        item.word.toLowerCase() === selectedText.toLowerCase() &&
+        (item.category || "default") === (categorySelect.value || "default");
+
+      const exists = vocab.some(existsFun);
+      const existsVoca = vocab.find(existsFun);
+
+      if (exists) {
+        const ok = confirm(
+          `Từ này đã tồn tại trong category này: ${existsVoca.meaning}(${existsVoca.pos}). \nBạn có muốn lưu đè mới không?`,
+        );
+
+        if (!ok) return;
+      }
+
+      chrome.runtime.sendMessage({
+        type: "SAVE_WORD",
+        text: selectedText,
+        meaning: meaningInput.value || "",
+        pos: posInput.value || "",
+        category: categorySelect.value || "default",
+      });
+
+      removePanel();
+      removeIcon();
+    });
+  });
+
+  panel.appendChild(meaningInput);
+  panel.appendChild(posInput);
+  panel.appendChild(categorySelect);
+  panel.appendChild(btn);
+
+  document.body.appendChild(panel);
+}
