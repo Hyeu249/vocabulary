@@ -15,6 +15,8 @@ let listRenderId = 0;
 let wordRowsRenderId = 0;
 let flashRenderId = 0;
 let settingsRenderId = 0;
+let statsRenderId = 0;
+let revealedCard = null;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -95,11 +97,14 @@ function makeButton(text, className, action, title = text) {
 }
 
 async function renderStats() {
+  const renderId = ++statsRenderId;
   try {
-    const { vocab } = await getVocabulary();
-    $("#statTotal").textContent = String(vocab.length);
-    $("#statMastered").textContent = String(vocab.filter((item) => item.mastered).length);
-    $("#statLearning").textContent = String(vocab.filter((item) => !item.mastered).length);
+    const { vocab, targetCategory } = await getVocabulary();
+    if (renderId !== statsRenderId) return;
+    const selectedVocabulary = vocab.filter((item) => targetCategory.includes(item.category));
+    $("#statTotal").textContent = String(selectedVocabulary.length);
+    $("#statMastered").textContent = String(selectedVocabulary.filter((item) => item.mastered).length);
+    $("#statLearning").textContent = String(selectedVocabulary.filter((item) => !item.mastered).length);
   } catch (error) {
     setStatus(error.message, "error");
   }
@@ -194,6 +199,11 @@ async function renderFlashcard() {
   container.append(heading);
   try {
     const list = await getVisibleVocabulary(false);
+    if (revealedCard && !list.some((entry) => entry.id === revealedCard.id)) {
+      const { targetCategory } = await getVocabulary();
+      if (targetCategory.includes(revealedCard.category)) list.splice(Math.min(currentIndex, list.length), 0, revealedCard);
+      else revealedCard = null;
+    }
     if (renderId !== flashRenderId || !container.isConnected) return;
     if (!list.length) {
       showEmpty(container, "All caught up!", "No learning words in the selected categories. Add more words or reset mastered status in Settings.", "🎉");
@@ -213,7 +223,7 @@ async function renderFlashcard() {
     const previous = makeButton("← Previous", "secondary-btn", "flash-prev"); previous.disabled = list.length < 2;
     const reveal = makeButton(showMeaning ? "Hide meaning" : "Show meaning", "primary-btn", "flash-toggle");
     const next = makeButton("Next →", "secondary-btn", "flash-next"); next.disabled = list.length < 2;
-    const mastered = makeButton("✓ I know this", "secondary-btn", "flash-mastered");
+    const mastered = makeButton(revealedCard?.id === item.id ? "Next →" : "✓ I know this", "secondary-btn", revealedCard?.id === item.id ? "flash-known-next" : "flash-mastered");
     const speak = makeButton("🔊 Listen", "secondary-btn", "speak-word");
     actions.append(previous, reveal, next, mastered, speak);
     card.append(progress, track, word, pos, meaning, actions);
@@ -359,13 +369,13 @@ async function renderSettings() {
       if (!fresh.vocab.some((item) => item.mastered)) { setStatus("No mastered words to reset"); return; }
       if (!confirm("Reset mastered status for all words?")) return;
       await storageSet({ vocab: fresh.vocab.map((item) => ({ ...item, mastered: false })) });
-      currentIndex = 0; showMeaning = false; setStatus("Learning progress reset", "ok");
+      currentIndex = 0; showMeaning = false; revealedCard = null; setStatus("Learning progress reset", "ok");
     });
     clearButton.addEventListener("click", async () => {
       const { vocab } = await getVocabulary();
       if (!vocab.length) { setStatus("There are no words to clear"); return; }
       if (!confirm(`Delete all ${vocab.length} saved words? This cannot be undone. Export a backup first if needed.`)) return;
-      await storageSet({ vocab: [] }); currentIndex = 0; setStatus("All vocabulary cleared", "ok");
+      await storageSet({ vocab: [] }); currentIndex = 0; revealedCard = null; setStatus("All vocabulary cleared", "ok");
     });
   } catch (error) {
     showEmpty(container, "Could not load settings", error.message, "⚠️");
@@ -488,7 +498,8 @@ $("#flashView").addEventListener("click", async (event) => {
   if (!button) return;
   const action = button.dataset.action;
   if (action === "flash-toggle") { showMeaning = !showMeaning; renderFlashcard(); }
-  if (action === "flash-next") { currentIndex += 1; showMeaning = false; renderFlashcard(); }
+  if (action === "flash-next") { if (revealedCard) revealedCard = null; else currentIndex += 1; showMeaning = false; renderFlashcard(); }
+  if (action === "flash-known-next") { revealedCard = null; showMeaning = false; renderFlashcard(); }
   if (action === "flash-prev") { currentIndex = Math.max(0, currentIndex - 1); showMeaning = false; renderFlashcard(); }
   if (action === "speak-word") {
     const list = await getVisibleVocabulary(false); const item = list[currentIndex];
@@ -497,9 +508,11 @@ $("#flashView").addEventListener("click", async (event) => {
   if (action === "flash-mastered") {
     const list = await getVisibleVocabulary(false); const item = list[currentIndex];
     if (!item) return;
+    revealedCard = { ...item, mastered: true };
+    showMeaning = true;
     const fresh = await getVocabulary(); const target = fresh.vocab.find((entry) => entry.id === item.id);
     if (target) target.mastered = true;
-    await storageSet({ vocab: fresh.vocab }); showMeaning = false; currentIndex = 0;
+    await storageSet({ vocab: fresh.vocab });
   }
 });
 

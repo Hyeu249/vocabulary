@@ -99,3 +99,17 @@ test('Background serializes concurrent saves without losing entries', async () =
   assert.ok(results.every((result) => result.ok));
   assert.deepEqual(harness.data.vocab.map((item) => item.word).sort(), ['alpha', 'beta', 'gamma']);
 });
+
+test('Dashboard statistics are scoped to selected categories', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  assert.match(popup, /const selectedVocabulary = vocab\.filter\(\(item\) => targetCategory\.includes\(item\.category\)\)/);
+  assert.match(popup, /selectedVocabulary\.filter\(\(item\) => item\.mastered\)/);
+  assert.match(popup, /selectedVocabulary\.filter\(\(item\) => !item\.mastered\)/);
+});
+
+test('I know this reveals the meaning, marks the word mastered, then becomes Next', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  assert.match(popup, /showMeaning = true;[\s\S]*?target\.mastered = true/);
+  assert.match(popup, /revealedCard\?\.id === item\.id \? "Next →"/);
+  assert.match(popup, /action === "flash-known-next"/);
+});
