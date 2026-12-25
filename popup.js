@@ -356,12 +356,25 @@ document.getElementById("tabSettings").onclick = () => showView("settings");
 function renderSettings() {
   const container = document.getElementById("settingsView");
 
-  chrome.storage.local.get(["categories", "targetCategory"], (res) => {
+  chrome.storage.local.get(["categories", "targetCategory", "autoSpeakOnSelect"], (res) => {
     const categories = res.categories || ["default"];
     const targetCategory = res.targetCategory || ["default"];
+    const autoSpeakOnSelect = res.autoSpeakOnSelect === true;
 
     container.innerHTML = `
       <div class="settings">
+        <!-- AUTOMATIC PRONUNCIATION -->
+        <div class="card">
+          <h3>Pronunciation</h3>
+          <label style="display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer;">
+            <span>
+              <strong>Auto-play when selecting text</strong>
+              <small style="display:block; color:#666; margin-top:4px;">Automatically pronounce highlighted text using your device voice.</small>
+            </span>
+            <input id="autoSpeakOnSelect" type="checkbox" ${autoSpeakOnSelect ? "checked" : ""} style="width:18px; height:18px; flex-shrink:0; cursor:pointer;" />
+          </label>
+        </div>
+
         <!-- CREATE CATEGORY -->
         <div class="card">
           <h3>Create Category</h3>
@@ -418,6 +431,11 @@ function renderSettings() {
 
       </div>
     `;
+
+    // Lưu tuỳ chọn tự động phát âm ngay khi thay đổi.
+    document.getElementById("autoSpeakOnSelect").onchange = (e) => {
+      chrome.storage.local.set({ autoSpeakOnSelect: e.target.checked });
+    };
 
     document.getElementById("importJson").onchange = (e) => {
       const file = e.target.files[0];

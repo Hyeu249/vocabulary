@@ -2,6 +2,26 @@ let panel = null;
 let askIcon = null;
 let selectedText = "";
 
+// Tự động đọc đoạn văn bản ngay sau khi người dùng bôi chọn.
+function speakSelectedText(text) {
+  const textToSpeak = (text || "").trim();
+  if (!textToSpeak || !("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) return;
+
+  // Không xếp chồng giọng đọc khi người dùng chọn đoạn mới.
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(textToSpeak);
+  utterance.lang = "en-US";
+  utterance.rate = 0.9;
+  utterance.pitch = 1;
+
+  const voices = window.speechSynthesis.getVoices();
+  const englishVoice = voices.find((voice) => /^en-US$/i.test(voice.lang))
+    || voices.find((voice) => /^en(-|_)/i.test(voice.lang));
+  if (englishVoice) utterance.voice = englishVoice;
+
+  window.speechSynthesis.speak(utterance);
+}
+
 function removePanel() {
   if (panel) {
     panel.remove();
@@ -39,6 +59,11 @@ document.addEventListener("mouseup", (e) => {
 
   removeIcon();
   removePanel();
+
+  // Chỉ tự động đọc khi người dùng bật tuỳ chọn trong Settings.
+  chrome.storage.local.get(["autoSpeakOnSelect"], (res) => {
+    if (res.autoSpeakOnSelect === true) speakSelectedText(selectedText);
+  });
 
   // =========================
   // 🎯 GRAMMARLY STYLE ICON
