@@ -1,349 +1,188 @@
-let panel = null;
-let askIcon = null;
-let selectedText = "";
+(() => {
+  if (window.__vocabSaverInstalled) return;
+  window.__vocabSaverInstalled = true;
 
-// Tự động đọc đoạn văn bản ngay sau khi người dùng bôi chọn.
-function speakSelectedText(text) {
-  const textToSpeak = (text || "").trim();
-  if (!textToSpeak || !("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) return;
+  const DEFAULT_CATEGORY = "default";
+  let selectedText = "";
+  let host = null;
+  let shadow = null;
+  let iconButton = null;
+  let panel = null;
+  let selectionRect = null;
 
-  // Không xếp chồng giọng đọc khi người dùng chọn đoạn mới.
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(textToSpeak);
-  utterance.pitch = 1;
+  function ensureHost() {
+    if (host) return;
+    host = document.createElement("div");
+    host.id = "vocab-saver-host";
+    host.style.cssText = "position:fixed;inset:0;width:0;height:0;z-index:2147483647;pointer-events:none;";
+    shadow = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = `
+      *{box-sizing:border-box;font-family:Arial,sans-serif}
+      .vocab-icon{position:fixed;width:36px;height:36px;border:0;border-radius:12px;background:linear-gradient(135deg,#20b8d8,#7055ec);color:white;font-size:18px;font-weight:700;box-shadow:0 7px 20px #17152b38;cursor:pointer;pointer-events:auto;display:grid;place-items:center}
+      .vocab-panel{position:fixed;width:min(290px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;padding:14px;border:1px solid #e8e7f0;border-radius:14px;background:#fff;color:#24243a;box-shadow:0 14px 42px #17152b30;display:grid;gap:9px;pointer-events:auto}
+      .vocab-heading{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:700}
+      .vocab-close{border:0;background:#f2f2f7;border-radius:7px;width:25px;height:25px;cursor:pointer;color:#555}
+      .vocab-selected{font-size:12px;line-height:1.45;color:#50546a;background:#f7f7fc;border-radius:8px;padding:8px;max-height:58px;overflow:auto;overflow-wrap:anywhere}
+      .vocab-field{width:100%;min-width:0;padding:9px 10px;border:1px solid #dedee9;border-radius:8px;background:#fff;color:#222;font-size:12px;outline:none}
+      .vocab-field:focus{border-color:#7968ef;box-shadow:0 0 0 3px #7968ef20}
+      .vocab-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+      .vocab-btn{border:0;border-radius:8px;padding:9px 10px;font-size:12px;font-weight:700;cursor:pointer}
+      .vocab-save{background:linear-gradient(135deg,#20b8d8,#7055ec);color:#fff;grid-column:1/-1}
+      .vocab-listen{background:#f1efff;color:#5e4bd0}
+      .vocab-cancel{background:#f3f3f7;color:#56596a}
+      .vocab-status{font-size:11px;line-height:1.4;color:#656a7e;min-height:14px}
+      @media(prefers-reduced-motion:no-preference){.vocab-icon,.vocab-btn{transition:transform .12s,filter .12s}.vocab-icon:hover,.vocab-btn:hover{filter:brightness(.97);transform:translateY(-1px)}}
+    `;
+    shadow.append(style);
+    (document.documentElement || document.body).append(host);
+  }
 
-  chrome.storage.local.get(["speechVoiceURI", "speechLanguage", "speechRate"], (res) => {
-    const speechRate = Number.isFinite(Number(res.speechRate))
-      ? Math.min(2, Math.max(0.5, Number(res.speechRate)))
-      : 0.9;
-    utterance.rate = speechRate;
-    const language = res.speechLanguage || "en";
-    const voices = window.speechSynthesis.getVoices();
-    const matchesLanguage = (voice) => voice.lang.toLowerCase() === language.toLowerCase()
-      || voice.lang.toLowerCase().startsWith(`${language.toLowerCase()}-`);
-    const savedVoice = voices.find((voice) => voice.voiceURI === (res.speechVoiceURI || "") && matchesLanguage(voice));
-    const languageVoice = voices.find(matchesLanguage);
-    const voice = savedVoice || languageVoice;
-    utterance.lang = voice?.lang || language;
-    if (voice) utterance.voice = voice;
-    window.speechSynthesis.speak(utterance);
-  });
-}
-
-function removePanel() {
-  if (panel) {
-    panel.remove();
+  function removePanel() {
+    if (panel) panel.remove();
     panel = null;
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
   }
-  // Dừng giọng đọc nếu người dùng đóng khung lưu từ.
-  if (window.speechSynthesis) window.speechSynthesis.cancel();
-}
 
-function removeIcon() {
-  if (askIcon) {
-    askIcon.remove();
-    askIcon = null;
+  function removeIcon() {
+    if (iconButton) iconButton.remove();
+    iconButton = null;
   }
-}
 
-document.addEventListener("mouseup", (e) => {
-  if (panel?.contains(e.target) || askIcon?.contains(e.target)) return;
-
-  const text = window.getSelection().toString().trim();
-
-  if (!text) {
+  function closeTools() {
     removePanel();
     removeIcon();
-    return;
+    selectionRect = null;
   }
 
-  selectedText = text;
+  function getSafePosition(rect, panelHeight = 250) {
+    const margin = 12;
+    const width = Math.min(panelHeight <= 36 ? 36 : 290, window.innerWidth - margin * 2);
+    let left = rect.right + 9;
+    if (left + 36 > window.innerWidth - margin) left = Math.max(margin, rect.left - 45);
+    let top = rect.bottom + 9;
+    if (top + panelHeight > window.innerHeight - margin) top = Math.max(margin, rect.top - panelHeight - 9);
+    return { left: Math.min(Math.max(margin, left), window.innerWidth - width - margin), top: Math.min(Math.max(margin, top), Math.max(margin, window.innerHeight - margin - panelHeight)) };
+  }
 
-  const selection = window.getSelection();
-  if (!selection.rangeCount) return;
-
-  const range = selection.getRangeAt(0);
-  const rect = range.getBoundingClientRect();
-
-  removeIcon();
-  removePanel();
-
-  // Chỉ tự động đọc khi người dùng bật tuỳ chọn trong Settings.
-  chrome.storage.local.get(["autoSpeakOnSelect"], (res) => {
-    if (res.autoSpeakOnSelect === true) speakSelectedText(selectedText);
-  });
-
-  // =========================
-  // 🎯 GRAMMARLY STYLE ICON
-  // =========================
-  askIcon = document.createElement("div");
-
-  askIcon.innerHTML = `
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Z"
-        fill="url(#grad)"/>
-      <path d="M8 12l2.5 2.5L16 9"
-        stroke="white" stroke-width="2.2"
-        stroke-linecap="round" stroke-linejoin="round"/>
-      <defs>
-        <linearGradient id="grad" x1="0" y1="0" x2="24" y2="24">
-          <stop stop-color="#00C2FF"/>
-          <stop offset="1" stop-color="#7C4DFF"/>
-        </linearGradient>
-      </defs>
-    </svg>
-  `;
-
-  askIcon.style.cssText = `
-    position: absolute;
-    left: ${rect.right + window.scrollX + 8}px;
-    top: ${rect.top + window.scrollY}px;
-
-    width: 34px;
-    height: 34px;
-
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    background: linear-gradient(135deg, #00C2FF, #7C4DFF);
-    border-radius: 10px;
-
-    cursor: pointer;
-    z-index: 9999999;
-
-    box-shadow: 0 10px 25px rgba(0,0,0,0.25);
-    backdrop-filter: blur(10px);
-
-    transition: transform 0.15s ease, box-shadow 0.15s ease;
-  `;
-
-  askIcon.addEventListener("mouseenter", () => {
-    askIcon.style.transform = "scale(1.08)";
-  });
-
-  askIcon.addEventListener("mouseleave", () => {
-    askIcon.style.transform = "scale(1)";
-  });
-
-  askIcon.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    showPanel(rect);
-  });
-
-  document.body.appendChild(askIcon);
-});
-
-// =========================
-// 🎯 PANEL (MODERN VERSION)
-// =========================
-function showPanel(rect) {
-  removePanel();
-
-  panel = document.createElement("div");
-
-  panel.style.cssText = `
-  position: absolute;
-  left: ${rect.right + window.scrollX + 8}px;
-  top: ${rect.top + window.scrollY + 42}px;
-
-  width: 240px;
-
-  background: #ffffff;
-  border: 1px solid rgba(0,0,0,0.08);
-
-  padding: 10px;
-  border-radius: 12px;
-
-  z-index: 9999999;
-
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-
-  box-shadow: 0 12px 30px rgba(0,0,0,0.12);
-`;
-
-  const makeInput = (placeholder) => {
-    const input = document.createElement("input");
-    input.placeholder = placeholder;
-    input.style.cssText = `
-  padding: 8px;
-  border-radius: 8px;
-
-  border: 1px solid rgba(0,0,0,0.1);
-  outline: none;
-
-  background: #fff;
-  color: #111;
-
-  font-size: 13px;
-`;
-
-    input.addEventListener("focus", () => {
-      input.style.border = "1px solid #7C4DFF";
-    });
-    return input;
-  };
-
-  const meaningInput = makeInput("Meaning...");
-  const posInput = makeInput("Type (noun/verb/adj...)");
-
-  const categorySelect = document.createElement("select");
-  categorySelect.style.cssText = `
-  padding: 8px;
-  border-radius: 8px;
-
-  border: 1px solid rgba(0,0,0,0.1);
-
-  background: #fff;
-  color: #111;
-
-  font-size: 13px;
-  outline: none;
-`;
-
-  chrome.storage.local.get(["categories"], (res) => {
-    const categories = res.categories || ["default"];
-    categories.forEach((c) => {
-      const opt = document.createElement("option");
-      opt.value = c;
-      opt.innerText = c;
-      categorySelect.appendChild(opt);
-    });
-  });
-
-  // Nút nghe thử bằng giọng đọc có sẵn trên thiết bị, không gọi API ngoài.
-  const previewBtn = document.createElement("button");
-  previewBtn.type = "button";
-  previewBtn.innerText = "🔊 Nghe thử";
-  previewBtn.style.cssText = `
-    padding: 8px;
-    border-radius: 8px;
-    border: 1px solid rgba(124,77,255,0.35);
-    cursor: pointer;
-    background: #f5f1ff;
-    color: #6035c7;
-    font-weight: 600;
-    font-size: 13px;
-  `;
-
-  const speechStatus = document.createElement("small");
-  speechStatus.style.cssText = "color:#666;font-size:11px;text-align:center;min-height:14px;";
-
-  previewBtn.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-
+  function speak(text, statusElement) {
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-      speechStatus.textContent = "Thiết bị/trình duyệt không hỗ trợ đọc văn bản.";
+      if (statusElement) statusElement.textContent = "Speech is not supported by this browser.";
       return;
     }
-
-    const textToSpeak = selectedText.trim();
-    if (!textToSpeak) return;
-
-    // Hủy lượt đọc trước để có thể nghe lại hoặc nghe từ khác ngay.
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    utterance.pitch = 1;
-
-    chrome.storage.local.get(["speechVoiceURI", "speechLanguage", "speechRate"], (res) => {
-      const speechRate = Number.isFinite(Number(res.speechRate))
-        ? Math.min(2, Math.max(0.5, Number(res.speechRate)))
-        : 0.9;
-      utterance.rate = speechRate;
-      const language = res.speechLanguage || "en";
+    chrome.storage.local.get({ speechVoiceURI: "", speechLanguage: "en", speechRate: 0.9 }, (settings) => {
+      const utterance = new SpeechSynthesisUtterance(text);
+      const rate = Number(settings.speechRate);
+      utterance.rate = Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 0.9;
+      const language = settings.speechLanguage || "en";
       const voices = window.speechSynthesis.getVoices();
-      const matchesLanguage = (voice) => voice.lang.toLowerCase() === language.toLowerCase()
-        || voice.lang.toLowerCase().startsWith(`${language.toLowerCase()}-`);
-      const savedVoice = voices.find((voice) => voice.voiceURI === (res.speechVoiceURI || "") && matchesLanguage(voice));
-      const languageVoice = voices.find(matchesLanguage);
-      const voice = savedVoice || languageVoice;
+      const matches = (voice) => (voice.lang || "").toLowerCase() === language.toLowerCase() || (voice.lang || "").toLowerCase().startsWith(`${language.toLowerCase()}-`);
+      const voice = voices.find((item) => item.voiceURI === settings.speechVoiceURI && matches(item)) || voices.find(matches);
       utterance.lang = voice?.lang || language;
       if (voice) utterance.voice = voice;
+      if (statusElement) {
+        utterance.onstart = () => { statusElement.textContent = "Playing pronunciation…"; };
+        utterance.onend = () => { statusElement.textContent = ""; };
+        utterance.onerror = (event) => { statusElement.textContent = event.error === "canceled" ? "" : "Could not play this voice."; };
+      }
+      window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     });
+  }
 
-    utterance.onstart = () => { speechStatus.textContent = "Đang phát âm…"; };
-    utterance.onend = () => { speechStatus.textContent = ""; };
-    utterance.onerror = (event) => {
-      speechStatus.textContent = event.error === "canceled" ? "" : "Không thể phát âm trên thiết bị này.";
-    };
+  function showPanel() {
+    removePanel();
+    ensureHost();
+    const position = getSafePosition(selectionRect, 290);
+    panel = document.createElement("section");
+    panel.className = "vocab-panel";
+    panel.style.left = `${position.left}px`;
+    panel.style.top = `${position.top}px`;
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Save selected vocabulary");
 
-  });
-
-  const btn = document.createElement("button");
-  btn.innerText = "Save";
-
-  btn.style.cssText = `
-  padding: 8px;
-  border-radius: 8px;
-  border: none;
-  cursor: pointer;
-
-  background: linear-gradient(135deg, #00C2FF, #7C4DFF);
-  color: white;
-
-  font-weight: 600;
-  font-size: 13px;
-
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
-
-  box-shadow: 0 6px 14px rgba(124,77,255,0.25);
-`;
-
-  btn.addEventListener("mouseenter", () => {
-    btn.style.transform = "scale(1.02)";
-    btn.style.boxShadow = "0 8px 18px rgba(124,77,255,0.35)";
-  });
-
-  btn.addEventListener("mouseleave", () => {
-    btn.style.transform = "scale(1)";
-    btn.style.boxShadow = "0 6px 14px rgba(124,77,255,0.25)";
-  });
-
-  btn.addEventListener("mousedown", (ev) => {
-    ev.preventDefault();
-
-    chrome.storage.local.get(["vocab"], (res) => {
-      const vocab = res.vocab || [];
-
-      const existsFun = (item) =>
-        item.word.toLowerCase() === selectedText.toLowerCase() &&
-        (item.category || "default") === (categorySelect.value || "default");
-
-      const exists = vocab.some(existsFun);
-      const existsVoca = vocab.find(existsFun);
-
-      if (exists) {
-        const ok = confirm(
-          `Từ này đã tồn tại trong category này: ${existsVoca.meaning}(${existsVoca.pos}). \nBạn có muốn lưu đè mới không?`,
-        );
-
-        if (!ok) return;
-      }
-
-      chrome.runtime.sendMessage({
-        type: "SAVE_WORD",
-        text: selectedText,
-        meaning: meaningInput.value || "",
-        pos: posInput.value || "",
-        category: categorySelect.value || "default",
+    const heading = document.createElement("div"); heading.className = "vocab-heading";
+    const title = document.createElement("span"); title.textContent = "Save vocabulary";
+    const close = document.createElement("button"); close.className = "vocab-close"; close.type = "button"; close.textContent = "×"; close.setAttribute("aria-label", "Close");
+    close.addEventListener("click", closeTools);
+    heading.append(title, close);
+    const selected = document.createElement("div"); selected.className = "vocab-selected"; selected.textContent = selectedText;
+    const meaning = document.createElement("input"); meaning.className = "vocab-field"; meaning.placeholder = "Meaning / translation"; meaning.maxLength = 5000;
+    const pos = document.createElement("input"); pos.className = "vocab-field"; pos.placeholder = "Part of speech (noun, verb…)"; pos.maxLength = 80;
+    const category = document.createElement("select"); category.className = "vocab-field"; category.setAttribute("aria-label", "Category");
+    const status = document.createElement("small"); status.className = "vocab-status"; status.setAttribute("role", "status");
+    const actions = document.createElement("div"); actions.className = "vocab-actions";
+    const listen = document.createElement("button"); listen.className = "vocab-btn vocab-listen"; listen.type = "button"; listen.textContent = "🔊 Listen";
+    listen.addEventListener("click", () => speak(selectedText, status));
+    const cancel = document.createElement("button"); cancel.className = "vocab-btn vocab-cancel"; cancel.type = "button"; cancel.textContent = "Cancel"; cancel.addEventListener("click", closeTools);
+    const save = document.createElement("button"); save.className = "vocab-btn vocab-save"; save.type = "button"; save.textContent = "Save word";
+    save.addEventListener("click", () => {
+      save.disabled = true;
+      save.textContent = "Saving…";
+      chrome.runtime.sendMessage({ type: "SAVE_WORD", text: selectedText, meaning: meaning.value, pos: pos.value, category: category.value || DEFAULT_CATEGORY }, (response) => {
+        if (chrome.runtime.lastError || !response?.ok) {
+          status.textContent = chrome.runtime.lastError?.message || response?.error || "Could not save this word.";
+          save.disabled = false;
+          save.textContent = "Try again";
+          return;
+        }
+        status.textContent = response.updated ? "Existing word updated." : "Word saved successfully.";
+        window.setTimeout(closeTools, 500);
       });
-
-      removePanel();
-      removeIcon();
     });
-  });
+    actions.append(listen, cancel);
+    panel.append(heading, selected, meaning, pos, category, actions, save, status);
+    shadow.append(panel);
 
-  panel.appendChild(meaningInput);
-  panel.appendChild(posInput);
-  panel.appendChild(categorySelect);
-  panel.appendChild(previewBtn);
-  panel.appendChild(speechStatus);
-  panel.appendChild(btn);
+    chrome.storage.local.get({ categories: [DEFAULT_CATEGORY] }, (result) => {
+      const categories = Array.isArray(result.categories) ? result.categories.filter((item) => typeof item === "string" && item.trim()) : [];
+      const all = [...new Set([DEFAULT_CATEGORY, ...categories])];
+      category.replaceChildren();
+      all.forEach((name) => { const option = document.createElement("option"); option.value = name; option.textContent = name; category.append(option); });
+    });
+    meaning.focus();
+  }
 
-  document.body.appendChild(panel);
-}
+  function handleSelection(event) {
+    if (host && event.composedPath().includes(host)) return;
+    const selection = window.getSelection();
+    const text = selection ? selection.toString().trim() : "";
+    if (!text) {
+      closeTools();
+      return;
+    }
+    if (text.length > 500) { closeTools(); return; }
+    const range = selection.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) return;
+    selectedText = text;
+    selectionRect = rect;
+    removePanel();
+    removeIcon();
+    ensureHost();
+
+    const selectedForSpeech = selectedText;
+    chrome.storage.local.get({ autoSpeakOnSelect: false }, (settings) => {
+      if (settings.autoSpeakOnSelect === true) speak(selectedForSpeech);
+    });
+
+    const position = getSafePosition(rect, 36);
+    iconButton = document.createElement("button");
+    iconButton.className = "vocab-icon";
+    iconButton.type = "button";
+    iconButton.textContent = "V";
+    iconButton.title = "Save selected word with Vocab Saver";
+    iconButton.setAttribute("aria-label", "Save selected vocabulary");
+    iconButton.style.left = `${position.left}px`;
+    iconButton.style.top = `${position.top}px`;
+    iconButton.addEventListener("click", showPanel);
+    shadow.append(iconButton);
+  }
+
+  document.addEventListener("mouseup", handleSelection, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && (panel || iconButton)) closeTools();
+  }, true);
+  window.addEventListener("scroll", () => { if (iconButton || panel) closeTools(); }, true);
+  window.addEventListener("resize", () => { if (iconButton || panel) closeTools(); });
+})();

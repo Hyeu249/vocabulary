@@ -1,807 +1,523 @@
-let currentIndex = 0;
-let searchKeyword = "";
+const DEFAULT_CATEGORY = "default";
+const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+const MAX_WORD_LENGTH = 500;
+const MAX_MEANING_LENGTH = 5000;
 
-function getData(cb, targetCateOnly) {
-  chrome.storage.local.get(["vocab", "targetCategory"], (res) => {
-    let vocab = res.vocab || [];
-    const targetCategory = res.targetCategory || ["default"];
-    if (targetCateOnly) {
-      vocab = vocab.filter((v) => targetCategory.includes(v.category));
-    }
-    cb(vocab);
+let currentView = "list";
+let searchKeyword = "";
+let currentIndex = 0;
+let showMeaning = false;
+let editingId = null;
+let voiceList = [];
+let selectedLanguage = "en";
+// Render generations prevent stale async renders from appending duplicate UI.
+let listRenderId = 0;
+let wordRowsRenderId = 0;
+let flashRenderId = 0;
+let settingsRenderId = 0;
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function storageGet(defaults) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.get(defaults, (result) => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve(result);
+    });
   });
 }
 
-function renderList() {
-  getData((list) => {
-    const container = document.getElementById("listView");
-
-    // filter search
-    const filteredList = list.filter((v) => {
-      const keyword = searchKeyword.toLowerCase();
-
-      return (
-        v.word?.toLowerCase().includes(keyword) ||
-        v.meaning?.toLowerCase().includes(keyword) ||
-        v.pos?.toLowerCase().includes(keyword) ||
-        v.category?.toLowerCase().includes(keyword)
-      );
+function storageSet(values) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.set(values, () => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve();
     });
-
-    if (list.length === 0) {
-      container.innerHTML = "<p>No words yet</p>";
-      return;
-    }
-
-    container.innerHTML = `
-      <div style="margin-bottom:12px;">
-        <input
-          id="searchInput"
-          placeholder="Search word..."
-          value="${searchKeyword}"
-          style="
-            width:100%;
-            padding:8px 10px;
-            border:1px solid #ddd;
-            border-radius:8px;
-            outline:none;
-            box-sizing:border-box;
-          "
-        />
-      </div>
-
-      ${
-        filteredList.length === 0
-          ? "<p>No matching words</p>"
-          : filteredList
-              .map(
-                (v) => `
-<div class="item" style="
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:10px;
-  margin-bottom:8px;
-">
-
-  <div style="flex:1; min-width:0;">
-    <div style="display:flex; align-items:center; gap:6px;">
-      <b>${v.word}</b>
-      <i style="color:#666;">(${v.pos || ""})</i>
-
-      <span style="
-        font-size:10px;
-        background:#eee;
-        padding:2px 6px;
-        border-radius:6px;
-        color:#333;
-      ">
-        ${
-          (v.category || "default").length > 5
-            ? (v.category || "default").slice(0, 5) + "..."
-            : v.category || "default"
-        }
-      </span>
-    </div>
-
-    <small style="display:block; color:#555; margin-top:2px;">
-      ${v.meaning || ""}
-    </small>
-  </div>
-
-  <div 
-    class="mastered-class"
-    data-id="${v.id}"
-    style="cursor:pointer;font-size:10px;user-select:none;"
-  >
-      ${v.mastered ? "\u2B50" : "\u2606"}
-
-  </div>
-
-  <button class="del" data-id="${v.id}"
-    style="
-      cursor:pointer;
-      background:red;
-      color:white;
-      border:none;
-      padding:4px 6px;
-      border-radius:4px;
-      flex-shrink:0;
-    ">
-    Delete
-  </button>
-</div>
-              `,
-              )
-              .join("")
-      }
-    `;
-
-    // search listener
-    document.getElementById("searchInput").oninput = (e) => {
-      searchKeyword = e.target.value;
-      renderList();
-    };
-
-    document.querySelectorAll(".mastered-class").forEach((btn) => {
-      btn.onclick = () => {
-        const id = btn.dataset.id;
-
-        getData((list) => {
-          const newList = list.map((v) => {
-            if (v.id === id) v.mastered = !v.mastered;
-            return v;
-          });
-
-          chrome.storage.local.set({ vocab: newList }, renderList);
-        });
-      };
-    });
-
-    document.querySelectorAll(".del").forEach((btn) => {
-      btn.onclick = () => {
-        const ok = confirm("Bạn có chắc muốn xoá mục này không?");
-        if (!ok) return;
-
-        const id = btn.dataset.id;
-
-        getData((list) => {
-          const newList = list.filter((v) => v.id !== id);
-          chrome.storage.local.set({ vocab: newList }, renderList);
-        });
-      };
-    });
-  }, true);
+  });
 }
 
-let showMeaning = false;
-
-function renderFlashcard() {
-  getData((list) => {
-    const container = document.getElementById("flashView");
-    const filteredList = list.filter((v) => !v.mastered);
-
-    if (filteredList.length == 0) {
-      container.innerHTML = "<p>No words</p>";
-      return;
-    }
-
-    const item = filteredList[currentIndex % filteredList.length];
-
-    container.innerHTML = `
-  <div class="card" style="position:relative;">
-  <div
-    style="display:flex;
-      flex-direction:row;
-      align-items:center;
-      position:absolute;
-      top:10px;
-      right:20px;
-      cursor:pointer;
-      user-select:none;
-      gap:10px;
-      height:25px;"
-  >
-    <div
-        id="resetBtn" 
-        style="font-size:20px;"
-    >
-      ${"\u{1F504}"}
-    </div>
-    <div
-        data-id="${item.id}"
-        id="starBtn"
-        style="font-size:20px;"
-    >
-      ${showMeaning ? "\u2B50" : "\u2606"}
-    </div>
-  </div>
-    <!-- ⭐ STAR BUTTON -->
-
-    <h2>${item.word}</h2>
-    <p>${item.pos || ""}</p>
-    <p
-      style="position:absolute;
-        top:10px;
-        left:10px;
-        cursor:pointer;
-        user-select:none;"
-    >${currentIndex + 1} / ${filteredList.length}</p>
-
-    <hr/>
-
-    <p id="meaning">
-      ${showMeaning ? item.meaning || "" : "**********"}
-    </p>
-
-    <div style="margin-top:10px;user-select:none;">
-      <button id="prev"><</button>
-      <button id="toggle">Show/hide</button>
-      <button id="next">></button>
-    </div>
-  </div>
-`;
-
-    document.getElementById("resetBtn").onclick = (e) => {
-      getData((list) => {
-        const ok = confirm(
-          "Bạn có chắc muốn reset star của tất cả từ vựng này không?",
-        );
-        if (!ok) return;
-
-        const btn = e.target;
-
-        const newList = list.map((v) => {
-          v.mastered = false;
-          return v;
-        });
-
-        chrome.storage.local.set({ vocab: newList }, () => {
-          renderFlashcard();
-        });
-      });
-    };
-    document.getElementById("starBtn").onclick = (e) => {
-      getData((list) => {
-        if (!showMeaning) {
-          showMeaning = true;
-          renderFlashcard();
-          return;
-        }
-        const btn = e.target;
-        const id = btn.dataset.id;
-
-        const newList = list.map((v) => {
-          if (v.id === id) {
-            showMeaning = false;
-            v.mastered = !v.mastered;
-          }
-          return v;
-        });
-
-        chrome.storage.local.set({ vocab: newList }, () => {
-          renderFlashcard();
-        });
-      });
-    };
-
-    document.getElementById("prev").onclick = () => {
-      if (currentIndex == 0) return;
-      currentIndex--;
-      showMeaning = false;
-      renderFlashcard();
-    };
-
-    document.getElementById("next").onclick = () => {
-      if (currentIndex > filteredList.length - 2) return;
-
-      currentIndex++;
-      showMeaning = false;
-      renderFlashcard();
-    };
-
-    document.getElementById("toggle").onclick = () => {
-      showMeaning = !showMeaning;
-      renderFlashcard();
-    };
-  }, true);
+function setStatus(message, type = "") {
+  const status = $("#saveStatus");
+  status.textContent = message;
+  status.className = type ? `status-${type}` : "";
 }
 
-// Tabs
-document.getElementById("tabList").onclick = () => {
-  document.getElementById("listView").style.display = "block";
-  document.getElementById("flashView").style.display = "none";
+function safeText(value, fallback = "") {
+  return typeof value === "string" ? value : fallback;
+}
 
-  document.getElementById("tabList").classList.add("active");
-  document.getElementById("tabFlash").classList.remove("active");
+function normalizeEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const word = safeText(entry.word).trim().slice(0, MAX_WORD_LENGTH);
+  if (!word) return null;
+  const category = safeText(entry.category, DEFAULT_CATEGORY).trim().slice(0, 80) || DEFAULT_CATEGORY;
+  return {
+    id: safeText(entry.id).trim() || `legacy-${encodeURIComponent(word.toLocaleLowerCase())}-${encodeURIComponent(category)}`,
+    word,
+    meaning: safeText(entry.meaning).trim().slice(0, MAX_MEANING_LENGTH),
+    pos: safeText(entry.pos).trim().slice(0, 80),
+    category,
+    time: safeText(entry.time) || new Date().toISOString(),
+    mastered: entry.mastered === true,
+  };
+}
 
-  renderList();
-};
+async function getVocabulary() {
+  const result = await storageGet({ vocab: [], categories: [DEFAULT_CATEGORY], targetCategory: [DEFAULT_CATEGORY] });
+  const raw = Array.isArray(result.vocab) ? result.vocab : [];
+  const vocab = raw.map(normalizeEntry).filter(Boolean);
+  const categories = Array.isArray(result.categories) ? result.categories.filter((c) => typeof c === "string" && c.trim()) : [];
+  const allCategories = [...new Set([DEFAULT_CATEGORY, ...categories, ...vocab.map((item) => item.category)])];
+  const selected = Array.isArray(result.targetCategory) ? result.targetCategory.filter((c) => allCategories.includes(c)) : [DEFAULT_CATEGORY];
+  return { vocab, categories: allCategories, targetCategory: selected.length ? selected : [DEFAULT_CATEGORY] };
+}
 
-document.getElementById("tabFlash").onclick = () => {
-  document.getElementById("listView").style.display = "none";
-  document.getElementById("flashView").style.display = "block";
+async function getVisibleVocabulary(includeMastered = true) {
+  const { vocab, targetCategory } = await getVocabulary();
+  return vocab.filter((item) => targetCategory.includes(item.category) && (includeMastered || !item.mastered));
+}
 
-  document.getElementById("tabFlash").classList.add("active");
-  document.getElementById("tabList").classList.remove("active");
+function makeElement(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
 
-  renderFlashcard();
-};
+function makeButton(text, className, action, title = text) {
+  const button = makeElement("button", className, text);
+  button.type = "button";
+  button.dataset.action = action;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  return button;
+}
 
-// init
-document.addEventListener("DOMContentLoaded", () => {
-  renderList();
-});
+async function renderStats() {
+  try {
+    const { vocab } = await getVocabulary();
+    $("#statTotal").textContent = String(vocab.length);
+    $("#statMastered").textContent = String(vocab.filter((item) => item.mastered).length);
+    $("#statLearning").textContent = String(vocab.filter((item) => !item.mastered).length);
+  } catch (error) {
+    setStatus(error.message, "error");
+  }
+}
+
+function showEmpty(container, title, description, icon = "📚") {
+  const empty = makeElement("div", "empty-state");
+  empty.append(makeElement("div", "empty-icon", icon), makeElement("strong", "", title), makeElement("p", "", description));
+  container.replaceChildren(empty);
+}
+
+function buildEditForm(item) {
+  const form = makeElement("form", "settings-card");
+  form.dataset.action = "save-edit";
+  const heading = makeElement("h3", "", "Edit vocabulary");
+  const word = makeElement("input", "field");
+  word.name = "word"; word.value = item.word; word.maxLength = MAX_WORD_LENGTH; word.required = true; word.setAttribute("aria-label", "Word");
+  const meaning = makeElement("input", "field");
+  meaning.name = "meaning"; meaning.value = item.meaning; meaning.maxLength = MAX_MEANING_LENGTH; meaning.placeholder = "Meaning"; meaning.setAttribute("aria-label", "Meaning");
+  const pos = makeElement("input", "field");
+  pos.name = "pos"; pos.value = item.pos; pos.maxLength = 80; pos.placeholder = "Part of speech"; pos.setAttribute("aria-label", "Part of speech");
+  const category = makeElement("input", "field");
+  category.name = "category"; category.value = item.category; category.maxLength = 80; category.placeholder = "Category"; category.required = true; category.setAttribute("aria-label", "Category");
+  const actions = makeElement("div", "settings-actions");
+  actions.append(makeButton("Save changes", "primary-btn", "save-edit-button"), makeButton("Cancel", "secondary-btn", "cancel-edit"));
+  form.append(heading, word, meaning, pos, category, actions);
+  return form;
+}
+
+function buildWordRow(item) {
+  if (editingId === item.id) return buildEditForm(item);
+  const row = makeElement("article", "word-row");
+  const main = makeElement("div", "word-main");
+  const titleLine = makeElement("div", "word-title-line");
+  titleLine.append(makeElement("strong", "word-title", item.word));
+  if (item.pos) titleLine.append(makeElement("span", "word-pos", `(${item.pos})`));
+  titleLine.append(makeElement("span", "category-chip", item.category));
+  main.append(titleLine, makeElement("p", "word-meaning", item.meaning || "No meaning added yet"));
+  const actions = makeElement("div", "word-actions");
+  const mastered = makeButton(item.mastered ? "★" : "☆", `icon-btn${item.mastered ? " mastered" : ""}`, "toggle-mastered", item.mastered ? "Mark as learning" : "Mark as mastered");
+  mastered.dataset.id = item.id;
+  const edit = makeButton("✎", "icon-btn", "edit-word", "Edit word"); edit.dataset.id = item.id;
+  const remove = makeButton("×", "icon-btn danger-icon", "delete-word", "Delete word"); remove.dataset.id = item.id;
+  actions.append(mastered, edit, remove);
+  row.append(main, actions);
+  return row;
+}
+
+async function renderWordRows() {
+  const renderId = ++wordRowsRenderId;
+  const list = $("#wordRows");
+  if (!list) return;
+  try {
+    const vocab = await getVisibleVocabulary(true);
+    if (renderId !== wordRowsRenderId || !list.isConnected) return;
+    const keyword = searchKeyword.trim().toLocaleLowerCase();
+    const filtered = vocab.filter((item) => [item.word, item.meaning, item.pos, item.category].some((value) => value.toLocaleLowerCase().includes(keyword)));
+    if (!filtered.length) {
+      showEmpty(list, vocab.length ? "No matching words" : "Your word bank is empty", vocab.length ? "Try another search term or category." : "Select a word on any website and save it with the Vocab Saver button.", vocab.length ? "🔎" : "✨");
+      return;
+    }
+    list.replaceChildren(...filtered.map(buildWordRow));
+  } catch (error) {
+    showEmpty(list, "Could not load vocabulary", error.message, "⚠️");
+  }
+}
+
+async function renderList() {
+  const renderId = ++listRenderId;
+  const container = $("#listView");
+  container.replaceChildren();
+  const heading = makeElement("div", "section-heading");
+  heading.append(makeElement("h2", "", "Your vocabulary"));
+  const count = makeElement("span", "muted", "Saved words");
+  heading.append(count);
+  const toolbar = makeElement("div", "toolbar");
+  const search = makeElement("input", "field");
+  search.id = "searchInput"; search.type = "search"; search.placeholder = "Search words, meanings, categories…"; search.value = searchKeyword; search.setAttribute("aria-label", "Search vocabulary");
+  toolbar.append(search);
+  const rows = makeElement("div", "word-list"); rows.id = "wordRows";
+  container.append(heading, toolbar, rows);
+  search.addEventListener("input", () => { searchKeyword = search.value; renderWordRows(); });
+  if (renderId === listRenderId) await renderWordRows();
+}
+
+async function renderFlashcard() {
+  const renderId = ++flashRenderId;
+  const container = $("#flashView");
+  container.replaceChildren();
+  const heading = makeElement("div", "section-heading");
+  heading.append(makeElement("h2", "", "Practice mode"), makeElement("span", "muted", "Learning words"));
+  container.append(heading);
+  try {
+    const list = await getVisibleVocabulary(false);
+    if (renderId !== flashRenderId || !container.isConnected) return;
+    if (!list.length) {
+      showEmpty(container, "All caught up!", "No learning words in the selected categories. Add more words or reset mastered status in Settings.", "🎉");
+      return;
+    }
+    currentIndex = ((currentIndex % list.length) + list.length) % list.length;
+    const item = list[currentIndex];
+    const card = makeElement("article", "flash-card");
+    const progress = makeElement("div", "flash-progress");
+    progress.append(makeElement("span", "", `CARD ${currentIndex + 1}`), makeElement("span", "", `${list.length} TO REVIEW`));
+    const track = makeElement("div", "progress-track");
+    const fill = makeElement("div", "progress-fill"); fill.style.width = `${((currentIndex + 1) / list.length) * 100}%`; track.append(fill);
+    const word = makeElement("h2", "flash-word", item.word);
+    const pos = makeElement("p", "flash-pos", item.pos || "");
+    const meaning = makeElement("p", "flash-meaning", showMeaning ? (item.meaning || "No meaning added yet") : "Tap Show meaning to reveal the answer");
+    const actions = makeElement("div", "flash-actions");
+    const previous = makeButton("← Previous", "secondary-btn", "flash-prev"); previous.disabled = list.length < 2;
+    const reveal = makeButton(showMeaning ? "Hide meaning" : "Show meaning", "primary-btn", "flash-toggle");
+    const next = makeButton("Next →", "secondary-btn", "flash-next"); next.disabled = list.length < 2;
+    const mastered = makeButton("✓ I know this", "secondary-btn", "flash-mastered");
+    const speak = makeButton("🔊 Listen", "secondary-btn", "speak-word");
+    actions.append(previous, reveal, next, mastered, speak);
+    card.append(progress, track, word, pos, meaning, actions);
+    container.append(card);
+  } catch (error) {
+    showEmpty(container, "Could not load flashcards", error.message, "⚠️");
+  }
+}
+
+function languageMatches(voice, language) {
+  const voiceLanguage = (voice.lang || "").toLowerCase();
+  const selected = language.toLowerCase();
+  return voiceLanguage === selected || voiceLanguage.startsWith(`${selected}-`);
+}
+
+function speakText(text, language, voiceURI, rate) {
+  if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+    setStatus("Speech is not supported by this browser", "error");
+    return;
+  }
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voice = voiceList.find((item) => item.voiceURI === voiceURI && languageMatches(item, language)) || voiceList.find((item) => languageMatches(item, language));
+  utterance.lang = voice?.lang || language;
+  if (voice) utterance.voice = voice;
+  utterance.rate = Math.min(2, Math.max(0.5, Number(rate) || 0.9));
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(utterance);
+}
+
+async function renderSettings() {
+  const renderId = ++settingsRenderId;
+  const container = $("#settingsView");
+  container.replaceChildren();
+  try {
+    const result = await storageGet({ categories: [DEFAULT_CATEGORY], targetCategory: [DEFAULT_CATEGORY], autoSpeakOnSelect: false, speechVoiceURI: "", speechLanguage: "en", speechRate: 0.9 });
+    const { categories } = await getVocabulary();
+    if (renderId !== settingsRenderId || !container.isConnected) return;
+    const targetCategory = Array.isArray(result.targetCategory) && result.targetCategory.length ? result.targetCategory : [DEFAULT_CATEGORY];
+    const settings = makeElement("div", "settings-stack");
+
+    const pronunciation = makeElement("section", "settings-card");
+    pronunciation.append(makeElement("h3", "", "Pronunciation"));
+    const autoRow = makeElement("label", "setting-row");
+    const autoCopy = makeElement("span", "setting-copy"); autoCopy.append(makeElement("strong", "", "Auto-play selected text"), makeElement("small", "", "Read highlighted text on webpages automatically."));
+    const autoToggle = makeElement("input", "toggle"); autoToggle.type = "checkbox"; autoToggle.checked = result.autoSpeakOnSelect === true; autoToggle.id = "autoSpeakOnSelect";
+    autoRow.append(autoCopy, autoToggle);
+    const languageLabel = makeElement("label", "form-label", "Language"); languageLabel.htmlFor = "speechLanguageSelect";
+    const languageSelect = makeElement("select", "select-field"); languageSelect.id = "speechLanguageSelect";
+    const rateLabel = makeElement("div", "range-row"); rateLabel.append(makeElement("label", "", "Reading speed"));
+    const rate = Number.isFinite(Number(result.speechRate)) ? Math.min(2, Math.max(0.5, Number(result.speechRate))) : 0.9;
+    const rateOutput = makeElement("output", "", `${rate.toFixed(1)}x`);
+    rateLabel.append(rateOutput);
+    const rateInput = makeElement("input", "range"); rateInput.type = "range"; rateInput.min = "0.5"; rateInput.max = "2"; rateInput.step = "0.1"; rateInput.value = String(rate); rateInput.setAttribute("aria-label", "Reading speed");
+    const voiceLabel = makeElement("label", "form-label", "Voice"); voiceLabel.htmlFor = "speechVoiceSelect";
+    const voiceSelect = makeElement("select", "select-field"); voiceSelect.id = "speechVoiceSelect";
+    const preview = makeButton("▶ Preview voice", "secondary-btn", "preview-voice"); preview.style.marginTop = "9px";
+    const voiceStatus = makeElement("small", "help-text", "Uses voices installed on your device."); voiceStatus.id = "voiceStatus";
+    pronunciation.append(autoRow, languageLabel, languageSelect, rateLabel, rateInput, voiceLabel, voiceSelect, preview, voiceStatus);
+
+    const categoryCard = makeElement("section", "settings-card"); categoryCard.append(makeElement("h3", "", "Categories & filters"));
+    const addForm = makeElement("form", "inline-form"); addForm.id = "addCategoryForm";
+    const categoryInput = makeElement("input", "field"); categoryInput.name = "category"; categoryInput.placeholder = "Create a category"; categoryInput.maxLength = 80; categoryInput.required = true;
+    const addButton = makeButton("Add", "primary-btn", "add-category"); addButton.type = "submit";
+    addForm.append(categoryInput, addButton);
+    const help = makeElement("small", "help-text", "Choose which categories appear in My words and Flashcards.");
+    const categoryList = makeElement("div", "category-list");
+    categories.forEach((category) => {
+      const row = makeElement("div", "category-row");
+      const label = makeElement("label", "");
+      const checkbox = makeElement("input"); checkbox.type = "checkbox"; checkbox.className = "category-filter"; checkbox.value = category; checkbox.checked = targetCategory.includes(category);
+      label.append(checkbox, makeElement("span", "", category));
+      row.append(label);
+      if (category !== DEFAULT_CATEGORY) { const remove = makeButton("Delete", "small-btn", "delete-category"); remove.dataset.category = category; row.append(remove); }
+      categoryList.append(row);
+    });
+    categoryCard.append(addForm, help, categoryList);
+
+    const dataCard = makeElement("section", "settings-card"); dataCard.append(makeElement("h3", "", "Backup & data"));
+    const dataActions = makeElement("div", "settings-actions");
+    const exportButton = makeButton("↓ Export JSON", "secondary-btn", "export-json");
+    const importLabel = makeElement("label", "file-label", "↑ Import JSON");
+    const importInput = makeElement("input"); importInput.type = "file"; importInput.accept = ".json,application/json"; importInput.id = "importJson";
+    importLabel.append(importInput);
+    dataActions.append(exportButton, importLabel);
+    const resetButton = makeButton("Reset mastered status", "secondary-btn", "reset-progress"); resetButton.style.width = "100%"; resetButton.style.marginTop = "9px";
+    const clearButton = makeButton("Clear all vocabulary", "danger-btn", "clear-all"); clearButton.style.width = "100%"; clearButton.style.marginTop = "7px";
+    dataCard.append(dataActions, resetButton, clearButton);
+    settings.append(pronunciation, categoryCard, dataCard);
+    container.append(settings);
+
+    selectedLanguage = safeText(result.speechLanguage, "en") || "en";
+    const populateVoices = () => {
+      voiceList = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+      const languages = [...new Set(["en", "vi", ...voiceList.map((voice) => (voice.lang || "").split("-")[0].toLowerCase()).filter(Boolean)])].sort((a, b) => a === "en" ? -1 : b === "en" ? 1 : a.localeCompare(b));
+      if (!languages.includes(selectedLanguage)) languages.push(selectedLanguage);
+      languageSelect.replaceChildren();
+      languages.forEach((code) => { const option = makeElement("option", "", `${code.toUpperCase()} — ${code}`); option.value = code; languageSelect.append(option); });
+      languageSelect.value = selectedLanguage;
+      voiceSelect.replaceChildren();
+      const systemOption = makeElement("option", "", "System default"); systemOption.value = ""; voiceSelect.append(systemOption);
+      voiceList.filter((voice) => languageMatches(voice, selectedLanguage)).sort((a, b) => a.name.localeCompare(b.name)).forEach((voice) => { const option = makeElement("option", "", `${voice.name} (${voice.lang})`); option.value = voice.voiceURI; voiceSelect.append(option); });
+      voiceSelect.value = result.speechVoiceURI || "";
+      voiceStatus.textContent = voiceSelect.options.length > 1 ? `${voiceSelect.options.length - 1} voice(s) available.` : "No installed voice found for this language. The system default may be used.";
+    };
+    populateVoices();
+    if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = populateVoices;
+    autoToggle.addEventListener("change", () => storageSet({ autoSpeakOnSelect: autoToggle.checked }).then(() => setStatus("Settings saved", "ok")).catch((error) => setStatus(error.message, "error")));
+    languageSelect.addEventListener("change", async () => { selectedLanguage = languageSelect.value; result.speechVoiceURI = ""; await storageSet({ speechLanguage: selectedLanguage, speechVoiceURI: "" }); populateVoices(); });
+    voiceSelect.addEventListener("change", () => storageSet({ speechVoiceURI: voiceSelect.value, speechLanguage: selectedLanguage }).then(() => setStatus("Voice saved", "ok")).catch((error) => setStatus(error.message, "error")));
+    rateInput.addEventListener("input", () => { rateOutput.textContent = `${Number(rateInput.value).toFixed(1)}x`; });
+    rateInput.addEventListener("change", () => storageSet({ speechRate: Number(rateInput.value) }).then(() => setStatus("Reading speed saved", "ok")).catch((error) => setStatus(error.message, "error")));
+    preview.addEventListener("click", () => { const samples = { en: "Hello! This is a preview of your selected voice.", vi: "Xin chào! Đây là giọng đọc bạn đã chọn." }; speakText(samples[selectedLanguage] || samples.en, selectedLanguage, voiceSelect.value, rateInput.value); });
+    categoryList.addEventListener("change", async (event) => {
+      if (!event.target.matches(".category-filter")) return;
+      const selected = $$(".category-filter:checked", categoryList).map((checkbox) => checkbox.value);
+      await storageSet({ targetCategory: selected.length ? selected : [DEFAULT_CATEGORY] });
+      currentIndex = 0; // The storage change listener refreshes the active view.
+    });
+    addForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const name = categoryInput.value.trim();
+      if (!name) return;
+      const fresh = await getVocabulary();
+      if (fresh.categories.some((category) => category.toLocaleLowerCase() === name.toLocaleLowerCase())) { setStatus("Category already exists", "error"); return; }
+      await storageSet({ categories: [...fresh.categories, name] });
+      setStatus("Category added", "ok");
+    });
+    categoryList.addEventListener("click", async (event) => {
+      const button = event.target.closest('[data-action="delete-category"]');
+      if (!button) return;
+      const category = button.dataset.category;
+      if (!confirm(`Delete category “${category}”? Its words will move to default.`)) return;
+      const fresh = await getVocabulary();
+      const vocab = fresh.vocab.map((item) => item.category === category ? { ...item, category: DEFAULT_CATEGORY } : item);
+      const nextCategories = fresh.categories.filter((item) => item !== category);
+      const nextTarget = fresh.targetCategory.filter((item) => item !== category);
+      await storageSet({ vocab, categories: nextCategories, targetCategory: nextTarget.length ? nextTarget : [DEFAULT_CATEGORY] });
+      currentIndex = 0; setStatus("Category deleted", "ok");
+    });
+    importInput.addEventListener("change", importVocabulary);
+    resetButton.addEventListener("click", async () => {
+      const fresh = await getVocabulary();
+      if (!fresh.vocab.some((item) => item.mastered)) { setStatus("No mastered words to reset"); return; }
+      if (!confirm("Reset mastered status for all words?")) return;
+      await storageSet({ vocab: fresh.vocab.map((item) => ({ ...item, mastered: false })) });
+      currentIndex = 0; showMeaning = false; setStatus("Learning progress reset", "ok");
+    });
+    clearButton.addEventListener("click", async () => {
+      const { vocab } = await getVocabulary();
+      if (!vocab.length) { setStatus("There are no words to clear"); return; }
+      if (!confirm(`Delete all ${vocab.length} saved words? This cannot be undone. Export a backup first if needed.`)) return;
+      await storageSet({ vocab: [] }); currentIndex = 0; setStatus("All vocabulary cleared", "ok");
+    });
+  } catch (error) {
+    showEmpty(container, "Could not load settings", error.message, "⚠️");
+  }
+}
+
+async function exportVocabulary() {
+  try {
+    const { vocab } = await getVocabulary();
+    if (!vocab.length) { setStatus("No vocabulary to export", "error"); return; }
+    const blob = new Blob([JSON.stringify(vocab, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = makeElement("a"); anchor.href = url; anchor.download = `vocab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setStatus(`${vocab.length} words exported`, "ok");
+  } catch (error) { setStatus(error.message, "error"); }
+}
+
+async function importVocabulary(event) {
+  const input = event.target;
+  const file = input.files?.[0];
+  if (!file) return;
+  input.value = "";
+  if (file.size > MAX_IMPORT_BYTES) { setStatus("File is too large (maximum 2 MB)", "error"); return; }
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (!Array.isArray(parsed)) throw new Error("The JSON root must be an array of vocabulary entries.");
+    if (parsed.length > 10000) throw new Error("The file contains too many entries (maximum 10,000).");
+    const imported = parsed.map((entry, index) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`Entry ${index + 1} is not an object.`);
+      if (typeof entry.word !== "string" || !entry.word.trim()) throw new Error(`Entry ${index + 1} has no valid word.`);
+      for (const field of ["meaning", "pos", "category", "id", "time"]) if (entry[field] !== undefined && typeof entry[field] !== "string") throw new Error(`Entry ${index + 1}: ${field} must be text.`);
+      if (entry.mastered !== undefined && typeof entry.mastered !== "boolean") throw new Error(`Entry ${index + 1}: mastered must be true or false.`);
+      return normalizeEntry(entry, index);
+    });
+    const fresh = await getVocabulary();
+    const merged = [...fresh.vocab];
+    const findIndex = (item) => merged.findIndex((existing) => existing.id === item.id || (existing.word.toLocaleLowerCase() === item.word.toLocaleLowerCase() && existing.category === item.category));
+    imported.forEach((item) => { const index = findIndex(item); if (index >= 0) merged[index] = { ...merged[index], ...item }; else merged.push(item); });
+    const categories = [...new Set([...fresh.categories, ...imported.map((item) => item.category)])];
+    await storageSet({ vocab: merged, categories });
+    setStatus(`${imported.length} entries imported`, "ok");
+  } catch (error) {
+    setStatus(`Import failed: ${error.message}`, "error");
+  }
+}
+
+async function handleListAction(action, id, form) {
+  const fresh = await getVocabulary();
+  const index = fresh.vocab.findIndex((item) => item.id === id);
+  if (index < 0) { setStatus("This word no longer exists", "error"); await renderList(); return; }
+  if (action === "toggle-mastered") {
+    fresh.vocab[index].mastered = !fresh.vocab[index].mastered;
+    await storageSet({ vocab: fresh.vocab });
+  } else if (action === "delete-word") {
+    if (!confirm(`Delete “${fresh.vocab[index].word}”?`)) return;
+    fresh.vocab.splice(index, 1);
+    await storageSet({ vocab: fresh.vocab });
+  } else if (action === "edit-word") {
+    editingId = id; await renderWordRows(); return;
+  } else if (action === "save-edit") {
+    const data = new FormData(form);
+    const word = String(data.get("word") || "").trim();
+    const category = String(data.get("category") || "").trim() || DEFAULT_CATEGORY;
+    if (!word) { setStatus("Word is required", "error"); return; }
+    const duplicate = fresh.vocab.some((item, itemIndex) => itemIndex !== index && item.word.toLocaleLowerCase() === word.toLocaleLowerCase() && item.category.toLocaleLowerCase() === category.toLocaleLowerCase());
+    if (duplicate) { setStatus("This word already exists in that category", "error"); return; }
+    fresh.vocab[index] = { ...fresh.vocab[index], word: word.slice(0, MAX_WORD_LENGTH), meaning: String(data.get("meaning") || "").trim().slice(0, MAX_MEANING_LENGTH), pos: String(data.get("pos") || "").trim().slice(0, 80), category: category.slice(0, 80) };
+    const categories = [...new Set([...fresh.categories, category])];
+    await storageSet({ vocab: fresh.vocab, categories }); editingId = null;
+  } else if (action === "cancel-edit") {
+    editingId = null;
+  }
+  await renderList(); await renderStats();
+}
 
 function showView(view) {
-  document.getElementById("listView").style.display = "none";
-  document.getElementById("flashView").style.display = "none";
-  document.getElementById("settingsView").style.display = "none";
-
-  document.getElementById("tabList").classList.remove("active");
-  document.getElementById("tabFlash").classList.remove("active");
-  document.getElementById("tabSettings").classList.remove("active");
-
-  if (view === "list") {
-    document.getElementById("listView").style.display = "block";
-    document.getElementById("tabList").classList.add("active");
-    renderList();
+  currentView = view;
+  for (const name of ["list", "flash", "settings"]) {
+    const section = $(`#${name}View`);
+    const tab = $(`#tab${name[0].toUpperCase()}${name.slice(1)}`);
+    section.hidden = name !== view;
+    tab.classList.toggle("active", name === view);
+    tab.setAttribute("aria-selected", String(name === view));
   }
-
-  if (view === "flash") {
-    document.getElementById("flashView").style.display = "block";
-    document.getElementById("tabFlash").classList.add("active");
-    renderFlashcard();
-  }
-
-  if (view === "settings") {
-    document.getElementById("settingsView").style.display = "block";
-    document.getElementById("tabSettings").classList.add("active");
-    renderSettings();
-  }
+  if (view === "list") renderList();
+  if (view === "flash") renderFlashcard();
+  if (view === "settings") renderSettings();
 }
 
-document.getElementById("tabList").onclick = () => showView("list");
-document.getElementById("tabFlash").onclick = () => showView("flash");
-document.getElementById("tabSettings").onclick = () => showView("settings");
+$("#tabList").addEventListener("click", () => showView("list"));
+$("#tabFlash").addEventListener("click", () => showView("flash"));
+$("#tabSettings").addEventListener("click", () => showView("settings"));
 
-// ===============================
-// CLEAN SETTINGS UI (REFRACTORED)
-// ===============================
+$("#listView").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  try {
+    const action = button.dataset.action;
+    if (action === "save-edit-button") {
+      return; // The form submit handler performs the save exactly once.
+    } else if (action === "cancel-edit") {
+      editingId = null; await renderWordRows();
+    } else {
+      await handleListAction(action, button.dataset.id);
+    }
+  } catch (error) { setStatus(error.message, "error"); }
+});
 
-// ===============================
-// CLEAN SETTINGS UI (SIMPLIFIED)
-// ===============================
+$("#listView").addEventListener("submit", async (event) => {
+  if (event.target.matches('[data-action="save-edit"]')) {
+    event.preventDefault();
+    try { await handleListAction("save-edit", editingId, event.target); }
+    catch (error) { setStatus(error.message, "error"); }
+  }
+});
 
-function renderSettings() {
-  const container = document.getElementById("settingsView");
+$("#flashView").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  if (action === "flash-toggle") { showMeaning = !showMeaning; renderFlashcard(); }
+  if (action === "flash-next") { currentIndex += 1; showMeaning = false; renderFlashcard(); }
+  if (action === "flash-prev") { currentIndex = Math.max(0, currentIndex - 1); showMeaning = false; renderFlashcard(); }
+  if (action === "speak-word") {
+    const list = await getVisibleVocabulary(false); const item = list[currentIndex];
+    if (item) { const settings = await storageGet({ speechLanguage: "en", speechVoiceURI: "", speechRate: 0.9 }); speakText(item.word, settings.speechLanguage, settings.speechVoiceURI, settings.speechRate); }
+  }
+  if (action === "flash-mastered") {
+    const list = await getVisibleVocabulary(false); const item = list[currentIndex];
+    if (!item) return;
+    const fresh = await getVocabulary(); const target = fresh.vocab.find((entry) => entry.id === item.id);
+    if (target) target.mastered = true;
+    await storageSet({ vocab: fresh.vocab }); showMeaning = false; currentIndex = 0;
+  }
+});
 
-  chrome.storage.local.get(
-    [
-      "categories",
-      "targetCategory",
-      "autoSpeakOnSelect",
-      "speechVoiceURI",
-      "speechLanguage",
-      "speechRate",
-    ],
-    (res) => {
-      const categories = res.categories || ["default"];
-      const targetCategory = res.targetCategory || ["default"];
-      const autoSpeakOnSelect = res.autoSpeakOnSelect === true;
-      const speechVoiceURI = res.speechVoiceURI || "";
-      const speechLanguage = res.speechLanguage || "en";
-      let speechRate = Number.isFinite(Number(res.speechRate))
-        ? Math.min(2, Math.max(0.5, Number(res.speechRate)))
-        : 0.9;
+$("#settingsView").addEventListener("click", (event) => {
+  if (event.target.matches('[data-action="export-json"]')) exportVocabulary();
+});
 
-      container.innerHTML = `
-      <div class="settings">
-        <!-- AUTOMATIC PRONUNCIATION -->
-        <div class="card">
-          <h3>Pronunciation</h3>
-          <label style="display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer;">
-            <span>
-              <strong>Auto-play when selecting text</strong>
-              <small style="display:block; color:#666; margin-top:4px;">Automatically pronounce highlighted text using your device voice.</small>
-            </span>
-            <input id="autoSpeakOnSelect" type="checkbox" ${autoSpeakOnSelect ? "checked" : ""} style="width:18px; height:18px; flex-shrink:0; cursor:pointer;" />
-          </label>
-          <div style="margin-top:14px; text-align:left;">
-            <label for="speechLanguageSelect" style="display:block; font-weight:600; margin-bottom:6px;">Language</label>
-            <select id="speechLanguageSelect" style="width:100%; padding:9px; border:1px solid #ddd; border-radius:8px; background:#fff; margin-bottom:10px;"></select>
-            <label for="speechRate" style="display:flex; justify-content:space-between; font-weight:600; margin:12px 0 6px;">
-              <span>Reading speed</span>
-              <output id="speechRateValue">${speechRate.toFixed(1)}x</output>
-            </label>
-            <input id="speechRate" type="range" min="0.5" max="2" step="0.1" value="${speechRate}" style="width:100%; accent-color:#6d4aff;" />
-            <small style="display:block; color:#666; margin:2px 0 12px;">0.5x (slow) – 2.0x (fast)</small>
-            <label for="speechVoiceSelect" style="display:block; font-weight:600; margin-bottom:6px;">Voice</label>
-            <select id="speechVoiceSelect" style="width:100%; padding:9px; border:1px solid #ddd; border-radius:8px; background:#fff;">
-              <option value="">System default voice</option>
-            </select>
-            <button id="previewVoice" type="button" style="margin-top:8px; padding:8px 12px; border:1px solid #ddd; border-radius:8px; background:#f5f1ff; color:#6035c7; cursor:pointer;">Preview voice</button>
-            <small id="voiceStatus" style="display:block; color:#666; margin-top:6px;">Uses voices installed on your device.</small>
-          </div>
-        </div>
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes.vocab || changes.categories || changes.targetCategory) {
+    renderStats();
+    if (currentView === "list") renderWordRows();
+    else if (currentView === "flash") renderFlashcard();
+    else if (currentView === "settings" && (changes.categories || changes.targetCategory)) renderSettings();
+  }
+});
 
-        <!-- CREATE CATEGORY -->
-        <div class="card">
-          <h3>Create Category</h3>
-          <div style="display:flex; gap:8px; margin-top:8px;">
-            <input id="newCat" placeholder="New category..."
-              style="flex:1; padding:8px; border:1px solid #ddd; border-radius:8px;" />
-            <button id="addCat" 
-              style="padding:8px 12px; border:none; border-radius:8px; background:#4f46e5; color:white; cursor:pointer;">
-              Add
-            </button>
-          </div>
-        </div>
-
-        <!-- CATEGORY LIST (SELECTABLE) -->
-        <div class="card">
-          <h3>Categories</h3>
-          <ul class="cat-list">
-            ${categories
-              .map((c) => {
-                const checked = targetCategory.includes(c) ? "checked" : "";
-                return `
-                  <li class="cat-item">
-                    <label style="display:flex; align-items:center; gap:8px; flex:1; cursor:pointer;">
-                      <input type="checkbox" class="catSelect" value="${c}" ${checked} />
-                      <span class="cat-name">${c}</span>
-                    </label>
-
-                    <button class="delCat" data-cat="${c}" ${c === "default" ? "disabled" : ""}>
-                      Delete
-                    </button>
-                  </li>
-                `;
-              })
-              .join("")}
-          </ul>
-        </div>
-
-        <!-- CLEAR -->
-        <div class="card">
-          <button id="clearAll" class="danger-btn">
-            Clear all words
-          </button>
-        </div>
-
-        <div class="card">
-            <button id="exportJson" class="danger-btn" style="background:#2563eb;">
-                Export vocab (.json)
-            </button>
-        </div>
-
-        <div class="card">
-        <input type="file" id="importJson" accept=".json" />
-        </div>
-
-      </div>
-    `;
-
-      // Lưu tuỳ chọn tự động phát âm ngay khi thay đổi.
-      document.getElementById("autoSpeakOnSelect").onchange = (e) => {
-        chrome.storage.local.set({ autoSpeakOnSelect: e.target.checked });
-      };
-
-      // Chọn ngôn ngữ trước, sau đó chỉ hiển thị các giọng thuộc ngôn ngữ đó.
-      const languageSelect = document.getElementById("speechLanguageSelect");
-      const voiceSelect = document.getElementById("speechVoiceSelect");
-      const voiceStatus = document.getElementById("voiceStatus");
-      const speechRateInput = document.getElementById("speechRate");
-      const speechRateValue = document.getElementById("speechRateValue");
-      speechRateInput.oninput = () => {
-        const rate = Number(speechRateInput.value);
-        speechRate = rate;
-        speechRateValue.textContent = `${rate.toFixed(1)}x`;
-        chrome.storage.local.set({ speechRate: rate });
-      };
-      let availableVoices = [];
-      let selectedLanguage = speechLanguage;
-
-      const languageNames = (() => {
-        try {
-          return new Intl.DisplayNames(["en"], { type: "language" });
-        } catch (_) {
-          return null;
-        }
-      })();
-      const languageLabel = (code) => languageNames?.of(code) || code;
-      const languageMatches = (voice, language) =>
-        voice.lang.toLowerCase() === language.toLowerCase() ||
-        voice.lang.toLowerCase().startsWith(`${language.toLowerCase()}-`);
-
-      const populateVoiceOptions = () => {
-        const matching = availableVoices.filter((voice) =>
-          languageMatches(voice, selectedLanguage),
-        );
-        voiceSelect.innerHTML =
-          '<option value="">System default for this language</option>';
-        matching
-          .slice()
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .forEach((voice) => {
-            const option = document.createElement("option");
-            option.value = voice.voiceURI;
-            option.textContent = `${voice.name} (${voice.lang})${voice.default ? " — default" : ""}`;
-            voiceSelect.appendChild(option);
-          });
-
-        const savedVoice = matching.find(
-          (voice) => voice.voiceURI === speechVoiceURI,
-        );
-        voiceSelect.value = savedVoice ? savedVoice.voiceURI : "";
-        voiceStatus.textContent = matching.length
-          ? `${matching.length} voice(s) available for ${languageLabel(selectedLanguage)}.`
-          : `No installed voices found for ${languageLabel(selectedLanguage)}. Add one in your device's speech settings.`;
-      };
-
-      const populateVoices = () => {
-        if (!window.speechSynthesis) {
-          voiceStatus.textContent =
-            "Speech synthesis is not supported by this browser.";
-          return;
-        }
-        availableVoices = window.speechSynthesis.getVoices();
-        const languages = [
-          ...new Set(
-            availableVoices
-              .map((voice) => {
-                const parts = voice.lang.toLowerCase().split("-");
-                return parts[0];
-              })
-              .filter(Boolean),
-          ),
-        ];
-        if (!languages.includes("en")) languages.unshift("en");
-        if (!languages.includes(selectedLanguage))
-          selectedLanguage = languages.includes("en")
-            ? "en"
-            : languages[0] || "en";
-
-        languageSelect.innerHTML = "";
-        languages.sort((a, b) =>
-          a === "en"
-            ? -1
-            : b === "en"
-              ? 1
-              : languageLabel(a).localeCompare(languageLabel(b)),
-        );
-        languages.forEach((language) => {
-          const option = document.createElement("option");
-          option.value = language;
-          option.textContent = `${languageLabel(language)} (${language})`;
-          languageSelect.appendChild(option);
-        });
-        languageSelect.value = selectedLanguage;
-        populateVoiceOptions();
-      };
-
-      populateVoices();
-      if (window.speechSynthesis)
-        window.speechSynthesis.onvoiceschanged = populateVoices;
-
-      languageSelect.onchange = () => {
-        selectedLanguage = languageSelect.value;
-        chrome.storage.local.set({
-          speechLanguage: selectedLanguage,
-          speechVoiceURI: "",
-        });
-        populateVoiceOptions();
-      };
-
-      voiceSelect.onchange = () => {
-        chrome.storage.local.set({
-          speechVoiceURI: voiceSelect.value,
-          speechLanguage: selectedLanguage,
-        });
-      };
-
-      document.getElementById("previewVoice").onclick = () => {
-        if (
-          !("speechSynthesis" in window) ||
-          !("SpeechSynthesisUtterance" in window)
-        ) {
-          voiceStatus.textContent =
-            "Speech synthesis is not supported by this browser.";
-          return;
-        }
-        window.speechSynthesis.cancel();
-        const samples = {
-          en: "Hello! This is a preview of your selected English voice.",
-          vi: "Xin chào! Đây là giọng đọc bạn đã chọn.",
-          fr: "Bonjour ! Voici un aperçu de la voix sélectionnée.",
-          de: "Hallo! Dies ist eine Vorschau der ausgewählten Stimme.",
-          es: "¡Hola! Esta es una prueba de la voz seleccionada.",
-          ja: "こんにちは。選択した音声のプレビューです。",
-          zh: "你好，这是所选语音的试听。",
-          ko: "안녕하세요. 선택한 음성 미리 듣기입니다.",
-        };
-        const utterance = new SpeechSynthesisUtterance(
-          samples[selectedLanguage] || "Hello! This is a voice preview.",
-        );
-        const selectedVoice = availableVoices.find(
-          (voice) => voice.voiceURI === voiceSelect.value,
-        );
-        const fallbackVoice = availableVoices.find((voice) =>
-          languageMatches(voice, selectedLanguage),
-        );
-        const voice = selectedVoice || fallbackVoice;
-        utterance.lang = voice?.lang || selectedLanguage;
-        if (voice) utterance.voice = voice;
-        utterance.rate = speechRate;
-        utterance.onstart = () => {
-          voiceStatus.textContent = "Playing voice preview…";
-        };
-        utterance.onend = () => {
-          voiceStatus.textContent = "Preview finished.";
-        };
-        utterance.onerror = () => {
-          voiceStatus.textContent = "Could not play this voice.";
-        };
-        window.speechSynthesis.speak(utterance);
-      };
-
-      document.getElementById("importJson").onchange = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-
-        const reader = new FileReader();
-
-        reader.onload = (event) => {
-          try {
-            const imported = JSON.parse(event.target.result);
-
-            if (!Array.isArray(imported)) {
-              alert("Invalid JSON format");
-              return;
-            }
-
-            chrome.storage.local.get(["categories"], (res) => {
-              const categories = res.categories || ["default"];
-              const newCategories = getAllCategories(imported);
-
-              function getAllCategories(arr) {
-                return [
-                  ...new Set(
-                    arr
-                      .map((item) => item.category) // Lấy ra tất cả các category
-                      .filter((category) => category !== undefined), // Lọc bỏ những item không có trường category (như phần tử đầu tiên)
-                  ),
-                ];
-              }
-
-              chrome.storage.local.set({
-                categories: [...new Set([...categories, ...newCategories])],
-              });
-            });
-
-            chrome.storage.local.get(["vocab"], (res) => {
-              const current = res.vocab || [];
-
-              // merge theo id (tránh trùng)
-              const map = new Map();
-
-              current.forEach((v) => map.set(v.id, v));
-
-              imported.forEach((v) => {
-                if (!v.id) v.id = crypto.randomUUID(); // fallback
-                map.set(v.id, v);
-              });
-
-              const merged = Array.from(map.values());
-
-              chrome.storage.local.set({ vocab: merged }, () => {
-                alert("Import success!");
-                renderSettings();
-              });
-            });
-          } catch (err) {
-            alert("Invalid JSON file");
-          }
-        };
-
-        reader.readAsText(file);
-      };
-
-      document.getElementById("exportJson").onclick = () => {
-        chrome.storage.local.get(["vocab"], (res) => {
-          const vocab = res.vocab || [];
-
-          if (vocab.length === 0) {
-            alert("No vocab to export");
-            return;
-          }
-
-          const json = JSON.stringify(vocab, null, 2);
-
-          const blob = new Blob([json], { type: "application/json" });
-          const url = URL.createObjectURL(blob);
-
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = "vocab.json";
-          a.click();
-
-          URL.revokeObjectURL(url);
-        });
-      };
-
-      // =====================
-      // ADD CATEGORY
-      // =====================
-      document.getElementById("addCat").onclick = () => {
-        const input = document.getElementById("newCat");
-        const val = input.value.trim();
-        if (!val) return;
-
-        if (categories.includes(val)) {
-          alert("Category already exists");
-          return;
-        }
-
-        chrome.storage.local.set(
-          { categories: [...categories, val] },
-          renderSettings,
-        );
-      };
-
-      // =====================
-      // DELETE CATEGORY
-      // =====================
-      document.querySelectorAll(".delCat").forEach((btn) => {
-        btn.onclick = () => {
-          const cat = btn.dataset.cat;
-          if (cat === "default") return;
-
-          chrome.storage.local.get(["vocab"], (res) => {
-            let vocab = res.vocab || [];
-
-            vocab = vocab.map((v) =>
-              v.category === cat ? { ...v, category: "default" } : v,
-            );
-
-            const newCats = categories.filter((c) => c !== cat);
-
-            chrome.storage.local.set(
-              { categories: newCats, vocab },
-              renderSettings,
-            );
-          });
-        };
-      });
-
-      // =====================
-      // CATEGORY SELECT (FILTER)
-      // =====================
-      document.querySelectorAll(".catSelect").forEach((cb) => {
-        cb.onchange = () => {
-          const checked = Array.from(
-            document.querySelectorAll(".catSelect:checked"),
-          ).map((el) => el.value);
-
-          chrome.storage.local.set({
-            targetCategory: checked.length ? checked : ["default"],
-          });
-        };
-      });
-
-      // =====================
-      // CLEAR ALL
-      // =====================
-      document.getElementById("clearAll").onclick = () => {
-        const ok = confirm("Bạn có chắc muốn xoá tất cả từ vựng này không?");
-        if (!ok) return;
-        chrome.storage.local.set({ vocab: [] }, renderSettings);
-      };
-    },
-  );
-}
-
-// ===============================
-// SIMPLE STYLES (inject once)
-// ===============================
-
-if (!document.getElementById("settingsStyle")) {
-  const style = document.createElement("style");
-  style.id = "settingsStyle";
-  style.innerHTML = `
-    .settings { max-width: 420px; margin: 0 auto; font-family: Arial; }
-    .card { background: #fff; padding: 12px; border-radius: 12px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
-
-    .cat-list { list-style:none; padding:0; margin:0; }
-    .cat-item { display:flex; justify-content:space-between; align-items:center; padding:6px 8px; background:#f9fafb; border-radius:8px; margin-bottom:6px; }
-    .cat-name { font-weight:500; }
-
-    button { transition:0.2s; }
-    button:hover { opacity:0.85; }
-
-    .danger-btn { width:100%; padding:10px; border:none; border-radius:8px; background:#ef4444; color:white; cursor:pointer; }
-    .delCat { background:#ef4444; border:none; color:white; padding:4px 8px; border-radius:6px; cursor:pointer; }
-    .delCat:disabled { background:#ccc; cursor:not-allowed; }
-  `;
-  document.head.appendChild(style);
-}
+(async function initialize() {
+  await renderStats();
+  await renderList();
+})();

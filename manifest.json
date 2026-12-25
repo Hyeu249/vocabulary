@@ -1,18 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Vocab Saver Pro",
-  "version": "1.0",
+  "version": "1.1.0",
+  "description": "Save, organize and practice vocabulary while browsing.",
   "permissions": ["storage"],
-  "background": {
-    "service_worker": "background.js"
-  },
-  "action": {
-    "default_popup": "popup.html"
-  },
-  "content_scripts": [
-    {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"]
-    }
-  ]
+  "background": {"service_worker": "background.js"},
+  "action": {"default_popup": "popup.html", "default_title": "Vocab Saver Pro"},
+  "content_scripts": [{"matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_idle"}]
 }

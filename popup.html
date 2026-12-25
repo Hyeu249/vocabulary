@@ -1,71 +1,33 @@
 <!doctype html>
-<html>
-  <head>
-    <style>
-      body {
-        font-family: Arial;
-        width: 320px;
-        padding: 10px;
-        font-size: 14px;
-      }
-
-      #listView {
-        max-height: 500px; /* 👈 quan trọng */
-        overflow: hidden; /* tránh scroll toàn popup */
-        padding-top: 10px;
-        padding-bottom: 20px;
-        overflow-y: auto; /* 👈 bật scroll dọc */
-        padding-right: 5px;
-      }
-
-      .tabs {
-        display: flex;
-        gap: 5px;
-        margin-bottom: 10px;
-      }
-
-      .tab {
-        flex: 1;
-        padding: 6px;
-        cursor: pointer;
-        text-align: center;
-        border-radius: 5px;
-        background: #eee;
-      }
-
-      .active {
-        background: #222;
-        color: white;
-      }
-
-      .item {
-        margin-bottom: 8px;
-      }
-
-      button {
-        cursor: pointer;
-      }
-
-      .card {
-        padding: 20px;
-        text-align: center;
-        border: 1px solid #ddd;
-        border-radius: 8px;
-      }
-    </style>
-  </head>
-
-  <body>
-    <div class="tabs">
-      <div id="tabList" class="tab active">List</div>
-      <div id="tabFlash" class="tab">Flashcard</div>
-      <div id="tabSettings" class="tab">Settings</div>
-    </div>
-
-    <div id="listView"></div>
-    <div id="flashView" style="display: none"></div>
-    <div id="settingsView" style="display: none; padding: 10px"></div>
-
-    <script src="popup.js"></script>
-  </body>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vocab Saver Pro</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="app-header">
+      <div class="brand-mark" aria-hidden="true">V</div>
+      <div class="brand-copy"><h1>Vocab Saver</h1><p>Your personal word bank</p></div>
+      <span class="version-tag">PRO</span>
+    </header>
+    <section class="stats" aria-label="Vocabulary statistics">
+      <div class="stat-card"><strong id="statTotal">0</strong><span>Total words</span></div>
+      <div class="stat-card"><strong id="statLearning">0</strong><span>Learning</span></div>
+      <div class="stat-card"><strong id="statMastered">0</strong><span>Mastered</span></div>
+    </section>
+    <nav class="tabs" aria-label="Main navigation">
+      <button class="tab active" id="tabList" type="button" aria-selected="true">My words</button>
+      <button class="tab" id="tabFlash" type="button" aria-selected="false">Flashcards</button>
+      <button class="tab" id="tabSettings" type="button" aria-selected="false">Settings</button>
+    </nav>
+    <section id="listView" class="view"></section>
+    <section id="flashView" class="view" hidden></section>
+    <section id="settingsView" class="view" hidden></section>
+    <footer class="app-footer"><span>Made for consistent learning</span><span id="saveStatus" role="status" aria-live="polite"></span></footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
 </html>
