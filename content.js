@@ -10,16 +10,21 @@ function speakSelectedText(text) {
   // Không xếp chồng giọng đọc khi người dùng chọn đoạn mới.
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(textToSpeak);
-  utterance.lang = "en-US";
   utterance.rate = 0.9;
   utterance.pitch = 1;
 
-  const voices = window.speechSynthesis.getVoices();
-  const englishVoice = voices.find((voice) => /^en-US$/i.test(voice.lang))
-    || voices.find((voice) => /^en(-|_)/i.test(voice.lang));
-  if (englishVoice) utterance.voice = englishVoice;
-
-  window.speechSynthesis.speak(utterance);
+  chrome.storage.local.get(["speechVoiceURI", "speechLanguage"], (res) => {
+    const language = res.speechLanguage || "en";
+    const voices = window.speechSynthesis.getVoices();
+    const matchesLanguage = (voice) => voice.lang.toLowerCase() === language.toLowerCase()
+      || voice.lang.toLowerCase().startsWith(`${language.toLowerCase()}-`);
+    const savedVoice = voices.find((voice) => voice.voiceURI === (res.speechVoiceURI || "") && matchesLanguage(voice));
+    const languageVoice = voices.find(matchesLanguage);
+    const voice = savedVoice || languageVoice;
+    utterance.lang = voice?.lang || language;
+    if (voice) utterance.voice = voice;
+    window.speechSynthesis.speak(utterance);
+  });
 }
 
 function removePanel() {
@@ -239,14 +244,21 @@ function showPanel(rect) {
     // Hủy lượt đọc trước để có thể nghe lại hoặc nghe từ khác ngay.
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    utterance.lang = "en-US";
     utterance.rate = 0.9;
     utterance.pitch = 1;
 
-    const voices = window.speechSynthesis.getVoices();
-    const englishVoice = voices.find((voice) => /^en-US$/i.test(voice.lang))
-      || voices.find((voice) => /^en(-|_)/i.test(voice.lang));
-    if (englishVoice) utterance.voice = englishVoice;
+    chrome.storage.local.get(["speechVoiceURI", "speechLanguage"], (res) => {
+      const language = res.speechLanguage || "en";
+      const voices = window.speechSynthesis.getVoices();
+      const matchesLanguage = (voice) => voice.lang.toLowerCase() === language.toLowerCase()
+        || voice.lang.toLowerCase().startsWith(`${language.toLowerCase()}-`);
+      const savedVoice = voices.find((voice) => voice.voiceURI === (res.speechVoiceURI || "") && matchesLanguage(voice));
+      const languageVoice = voices.find(matchesLanguage);
+      const voice = savedVoice || languageVoice;
+      utterance.lang = voice?.lang || language;
+      if (voice) utterance.voice = voice;
+      window.speechSynthesis.speak(utterance);
+    });
 
     utterance.onstart = () => { speechStatus.textContent = "Đang phát âm…"; };
     utterance.onend = () => { speechStatus.textContent = ""; };
@@ -254,7 +266,6 @@ function showPanel(rect) {
       speechStatus.textContent = event.error === "canceled" ? "" : "Không thể phát âm trên thiết bị này.";
     };
 
-    window.speechSynthesis.speak(utterance);
   });
 
   const btn = document.createElement("button");

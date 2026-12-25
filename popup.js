@@ -356,12 +356,22 @@ document.getElementById("tabSettings").onclick = () => showView("settings");
 function renderSettings() {
   const container = document.getElementById("settingsView");
 
-  chrome.storage.local.get(["categories", "targetCategory", "autoSpeakOnSelect"], (res) => {
-    const categories = res.categories || ["default"];
-    const targetCategory = res.targetCategory || ["default"];
-    const autoSpeakOnSelect = res.autoSpeakOnSelect === true;
+  chrome.storage.local.get(
+    [
+      "categories",
+      "targetCategory",
+      "autoSpeakOnSelect",
+      "speechVoiceURI",
+      "speechLanguage",
+    ],
+    (res) => {
+      const categories = res.categories || ["default"];
+      const targetCategory = res.targetCategory || ["default"];
+      const autoSpeakOnSelect = res.autoSpeakOnSelect === true;
+      const speechVoiceURI = res.speechVoiceURI || "";
+      const speechLanguage = res.speechLanguage || "en";
 
-    container.innerHTML = `
+      container.innerHTML = `
       <div class="settings">
         <!-- AUTOMATIC PRONUNCIATION -->
         <div class="card">
@@ -373,6 +383,16 @@ function renderSettings() {
             </span>
             <input id="autoSpeakOnSelect" type="checkbox" ${autoSpeakOnSelect ? "checked" : ""} style="width:18px; height:18px; flex-shrink:0; cursor:pointer;" />
           </label>
+          <div style="margin-top:14px; text-align:left;">
+            <label for="speechLanguageSelect" style="display:block; font-weight:600; margin-bottom:6px;">Language</label>
+            <select id="speechLanguageSelect" style="width:100%; padding:9px; border:1px solid #ddd; border-radius:8px; background:#fff; margin-bottom:10px;"></select>
+            <label for="speechVoiceSelect" style="display:block; font-weight:600; margin-bottom:6px;">Voice</label>
+            <select id="speechVoiceSelect" style="width:100%; padding:9px; border:1px solid #ddd; border-radius:8px; background:#fff;">
+              <option value="">System default voice</option>
+            </select>
+            <button id="previewVoice" type="button" style="margin-top:8px; padding:8px 12px; border:1px solid #ddd; border-radius:8px; background:#f5f1ff; color:#6035c7; cursor:pointer;">Preview voice</button>
+            <small id="voiceStatus" style="display:block; color:#666; margin-top:6px;">Uses voices installed on your device.</small>
+          </div>
         </div>
 
         <!-- CREATE CATEGORY -->
@@ -432,164 +452,315 @@ function renderSettings() {
       </div>
     `;
 
-    // Lưu tuỳ chọn tự động phát âm ngay khi thay đổi.
-    document.getElementById("autoSpeakOnSelect").onchange = (e) => {
-      chrome.storage.local.set({ autoSpeakOnSelect: e.target.checked });
-    };
+      // Lưu tuỳ chọn tự động phát âm ngay khi thay đổi.
+      document.getElementById("autoSpeakOnSelect").onchange = (e) => {
+        chrome.storage.local.set({ autoSpeakOnSelect: e.target.checked });
+      };
 
-    document.getElementById("importJson").onchange = (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
+      // Chọn ngôn ngữ trước, sau đó chỉ hiển thị các giọng thuộc ngôn ngữ đó.
+      const languageSelect = document.getElementById("speechLanguageSelect");
+      const voiceSelect = document.getElementById("speechVoiceSelect");
+      const voiceStatus = document.getElementById("voiceStatus");
+      let availableVoices = [];
+      let selectedLanguage = speechLanguage;
 
-      const reader = new FileReader();
-
-      reader.onload = (event) => {
+      const languageNames = (() => {
         try {
-          const imported = JSON.parse(event.target.result);
+          return new Intl.DisplayNames(["en"], { type: "language" });
+        } catch (_) {
+          return null;
+        }
+      })();
+      const languageLabel = (code) => languageNames?.of(code) || code;
+      const languageMatches = (voice, language) =>
+        voice.lang.toLowerCase() === language.toLowerCase() ||
+        voice.lang.toLowerCase().startsWith(`${language.toLowerCase()}-`);
 
-          if (!Array.isArray(imported)) {
-            alert("Invalid JSON format");
+      const populateVoiceOptions = () => {
+        const matching = availableVoices.filter((voice) =>
+          languageMatches(voice, selectedLanguage),
+        );
+        voiceSelect.innerHTML =
+          '<option value="">System default for this language</option>';
+        matching
+          .slice()
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .forEach((voice) => {
+            const option = document.createElement("option");
+            option.value = voice.voiceURI;
+            option.textContent = `${voice.name} (${voice.lang})${voice.default ? " — default" : ""}`;
+            voiceSelect.appendChild(option);
+          });
+
+        const savedVoice = matching.find(
+          (voice) => voice.voiceURI === speechVoiceURI,
+        );
+        voiceSelect.value = savedVoice ? savedVoice.voiceURI : "";
+        voiceStatus.textContent = matching.length
+          ? `${matching.length} voice(s) available for ${languageLabel(selectedLanguage)}.`
+          : `No installed voices found for ${languageLabel(selectedLanguage)}. Add one in your device's speech settings.`;
+      };
+
+      const populateVoices = () => {
+        if (!window.speechSynthesis) {
+          voiceStatus.textContent =
+            "Speech synthesis is not supported by this browser.";
+          return;
+        }
+        availableVoices = window.speechSynthesis.getVoices();
+        const languages = [
+          ...new Set(
+            availableVoices
+              .map((voice) => {
+                const parts = voice.lang.toLowerCase().split("-");
+                return parts[0];
+              })
+              .filter(Boolean),
+          ),
+        ];
+        if (!languages.includes("en")) languages.unshift("en");
+        if (!languages.includes(selectedLanguage))
+          selectedLanguage = languages.includes("en")
+            ? "en"
+            : languages[0] || "en";
+
+        languageSelect.innerHTML = "";
+        languages.sort((a, b) =>
+          a === "en"
+            ? -1
+            : b === "en"
+              ? 1
+              : languageLabel(a).localeCompare(languageLabel(b)),
+        );
+        languages.forEach((language) => {
+          const option = document.createElement("option");
+          option.value = language;
+          option.textContent = `${languageLabel(language)} (${language})`;
+          languageSelect.appendChild(option);
+        });
+        languageSelect.value = selectedLanguage;
+        populateVoiceOptions();
+      };
+
+      populateVoices();
+      if (window.speechSynthesis)
+        window.speechSynthesis.onvoiceschanged = populateVoices;
+
+      languageSelect.onchange = () => {
+        selectedLanguage = languageSelect.value;
+        chrome.storage.local.set({
+          speechLanguage: selectedLanguage,
+          speechVoiceURI: "",
+        });
+        populateVoiceOptions();
+      };
+
+      voiceSelect.onchange = () => {
+        chrome.storage.local.set({
+          speechVoiceURI: voiceSelect.value,
+          speechLanguage: selectedLanguage,
+        });
+      };
+
+      document.getElementById("previewVoice").onclick = () => {
+        if (
+          !("speechSynthesis" in window) ||
+          !("SpeechSynthesisUtterance" in window)
+        ) {
+          voiceStatus.textContent =
+            "Speech synthesis is not supported by this browser.";
+          return;
+        }
+        window.speechSynthesis.cancel();
+        const samples = {
+          en: "Hello! This is a preview of your selected English voice.",
+          vi: "Xin chào! Đây là giọng đọc bạn đã chọn.",
+          fr: "Bonjour ! Voici un aperçu de la voix sélectionnée.",
+          de: "Hallo! Dies ist eine Vorschau der ausgewählten Stimme.",
+          es: "¡Hola! Esta es una prueba de la voz seleccionada.",
+          ja: "こんにちは。選択した音声のプレビューです。",
+          zh: "你好，这是所选语音的试听。",
+          ko: "안녕하세요. 선택한 음성 미리 듣기입니다.",
+        };
+        const utterance = new SpeechSynthesisUtterance(
+          samples[selectedLanguage] || "Hello! This is a voice preview.",
+        );
+        const selectedVoice = availableVoices.find(
+          (voice) => voice.voiceURI === voiceSelect.value,
+        );
+        const fallbackVoice = availableVoices.find((voice) =>
+          languageMatches(voice, selectedLanguage),
+        );
+        const voice = selectedVoice || fallbackVoice;
+        utterance.lang = voice?.lang || selectedLanguage;
+        if (voice) utterance.voice = voice;
+        utterance.rate = 0.9;
+        utterance.onstart = () => {
+          voiceStatus.textContent = "Playing voice preview…";
+        };
+        utterance.onend = () => {
+          voiceStatus.textContent = "Preview finished.";
+        };
+        utterance.onerror = () => {
+          voiceStatus.textContent = "Could not play this voice.";
+        };
+        window.speechSynthesis.speak(utterance);
+      };
+
+      document.getElementById("importJson").onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+
+        reader.onload = (event) => {
+          try {
+            const imported = JSON.parse(event.target.result);
+
+            if (!Array.isArray(imported)) {
+              alert("Invalid JSON format");
+              return;
+            }
+
+            chrome.storage.local.get(["categories"], (res) => {
+              const categories = res.categories || ["default"];
+              const newCategories = getAllCategories(imported);
+
+              function getAllCategories(arr) {
+                return [
+                  ...new Set(
+                    arr
+                      .map((item) => item.category) // Lấy ra tất cả các category
+                      .filter((category) => category !== undefined), // Lọc bỏ những item không có trường category (như phần tử đầu tiên)
+                  ),
+                ];
+              }
+
+              chrome.storage.local.set({
+                categories: [...new Set([...categories, ...newCategories])],
+              });
+            });
+
+            chrome.storage.local.get(["vocab"], (res) => {
+              const current = res.vocab || [];
+
+              // merge theo id (tránh trùng)
+              const map = new Map();
+
+              current.forEach((v) => map.set(v.id, v));
+
+              imported.forEach((v) => {
+                if (!v.id) v.id = crypto.randomUUID(); // fallback
+                map.set(v.id, v);
+              });
+
+              const merged = Array.from(map.values());
+
+              chrome.storage.local.set({ vocab: merged }, () => {
+                alert("Import success!");
+                renderSettings();
+              });
+            });
+          } catch (err) {
+            alert("Invalid JSON file");
+          }
+        };
+
+        reader.readAsText(file);
+      };
+
+      document.getElementById("exportJson").onclick = () => {
+        chrome.storage.local.get(["vocab"], (res) => {
+          const vocab = res.vocab || [];
+
+          if (vocab.length === 0) {
+            alert("No vocab to export");
             return;
           }
 
-          chrome.storage.local.get(["categories"], (res) => {
-            const categories = res.categories || ["default"];
-            const newCategories = getAllCategories(imported);
+          const json = JSON.stringify(vocab, null, 2);
 
-            function getAllCategories(arr) {
-              return [
-                ...new Set(
-                  arr
-                    .map((item) => item.category) // Lấy ra tất cả các category
-                    .filter((category) => category !== undefined), // Lọc bỏ những item không có trường category (như phần tử đầu tiên)
-                ),
-              ];
-            }
+          const blob = new Blob([json], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
 
-            chrome.storage.local.set({
-              categories: [...new Set([...categories, ...newCategories])],
-            });
-          });
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "vocab.json";
+          a.click();
 
-          chrome.storage.local.get(["vocab"], (res) => {
-            const current = res.vocab || [];
-
-            // merge theo id (tránh trùng)
-            const map = new Map();
-
-            current.forEach((v) => map.set(v.id, v));
-
-            imported.forEach((v) => {
-              if (!v.id) v.id = crypto.randomUUID(); // fallback
-              map.set(v.id, v);
-            });
-
-            const merged = Array.from(map.values());
-
-            chrome.storage.local.set({ vocab: merged }, () => {
-              alert("Import success!");
-              renderSettings();
-            });
-          });
-        } catch (err) {
-          alert("Invalid JSON file");
-        }
+          URL.revokeObjectURL(url);
+        });
       };
 
-      reader.readAsText(file);
-    };
+      // =====================
+      // ADD CATEGORY
+      // =====================
+      document.getElementById("addCat").onclick = () => {
+        const input = document.getElementById("newCat");
+        const val = input.value.trim();
+        if (!val) return;
 
-    document.getElementById("exportJson").onclick = () => {
-      chrome.storage.local.get(["vocab"], (res) => {
-        const vocab = res.vocab || [];
-
-        if (vocab.length === 0) {
-          alert("No vocab to export");
+        if (categories.includes(val)) {
+          alert("Category already exists");
           return;
         }
 
-        const json = JSON.stringify(vocab, null, 2);
+        chrome.storage.local.set(
+          { categories: [...categories, val] },
+          renderSettings,
+        );
+      };
 
-        const blob = new Blob([json], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
+      // =====================
+      // DELETE CATEGORY
+      // =====================
+      document.querySelectorAll(".delCat").forEach((btn) => {
+        btn.onclick = () => {
+          const cat = btn.dataset.cat;
+          if (cat === "default") return;
 
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "vocab.json";
-        a.click();
+          chrome.storage.local.get(["vocab"], (res) => {
+            let vocab = res.vocab || [];
 
-        URL.revokeObjectURL(url);
+            vocab = vocab.map((v) =>
+              v.category === cat ? { ...v, category: "default" } : v,
+            );
+
+            const newCats = categories.filter((c) => c !== cat);
+
+            chrome.storage.local.set(
+              { categories: newCats, vocab },
+              renderSettings,
+            );
+          });
+        };
       });
-    };
 
-    // =====================
-    // ADD CATEGORY
-    // =====================
-    document.getElementById("addCat").onclick = () => {
-      const input = document.getElementById("newCat");
-      const val = input.value.trim();
-      if (!val) return;
+      // =====================
+      // CATEGORY SELECT (FILTER)
+      // =====================
+      document.querySelectorAll(".catSelect").forEach((cb) => {
+        cb.onchange = () => {
+          const checked = Array.from(
+            document.querySelectorAll(".catSelect:checked"),
+          ).map((el) => el.value);
 
-      if (categories.includes(val)) {
-        alert("Category already exists");
-        return;
-      }
+          chrome.storage.local.set({
+            targetCategory: checked.length ? checked : ["default"],
+          });
+        };
+      });
 
-      chrome.storage.local.set(
-        { categories: [...categories, val] },
-        renderSettings,
-      );
-    };
-
-    // =====================
-    // DELETE CATEGORY
-    // =====================
-    document.querySelectorAll(".delCat").forEach((btn) => {
-      btn.onclick = () => {
-        const cat = btn.dataset.cat;
-        if (cat === "default") return;
-
-        chrome.storage.local.get(["vocab"], (res) => {
-          let vocab = res.vocab || [];
-
-          vocab = vocab.map((v) =>
-            v.category === cat ? { ...v, category: "default" } : v,
-          );
-
-          const newCats = categories.filter((c) => c !== cat);
-
-          chrome.storage.local.set(
-            { categories: newCats, vocab },
-            renderSettings,
-          );
-        });
+      // =====================
+      // CLEAR ALL
+      // =====================
+      document.getElementById("clearAll").onclick = () => {
+        const ok = confirm("Bạn có chắc muốn xoá tất cả từ vựng này không?");
+        if (!ok) return;
+        chrome.storage.local.set({ vocab: [] }, renderSettings);
       };
-    });
-
-    // =====================
-    // CATEGORY SELECT (FILTER)
-    // =====================
-    document.querySelectorAll(".catSelect").forEach((cb) => {
-      cb.onchange = () => {
-        const checked = Array.from(
-          document.querySelectorAll(".catSelect:checked"),
-        ).map((el) => el.value);
-
-        chrome.storage.local.set({
-          targetCategory: checked.length ? checked : ["default"],
-        });
-      };
-    });
-
-    // =====================
-    // CLEAR ALL
-    // =====================
-    document.getElementById("clearAll").onclick = () => {
-      const ok = confirm("Bạn có chắc muốn xoá tất cả từ vựng này không?");
-      if (!ok) return;
-      chrome.storage.local.set({ vocab: [] }, renderSettings);
-    };
-  });
+    },
+  );
 }
 
 // ===============================
