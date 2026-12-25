@@ -113,3 +113,15 @@ test('I know this reveals the meaning, marks the word mastered, then becomes Nex
   assert.match(popup, /revealedCard\?\.id === item\.id \? "Next →"/);
   assert.match(popup, /action === "flash-known-next"/);
 });
+
+test('Clicking edit form fields does not trigger list actions or rerender', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  assert.match(popup, /\$\("#listView"\)\.addEventListener\(["']click["'],\s*async\s*\(event\)\s*=>\s*\{\s*\/\/[\s\S]*?const button = event\.target\.closest\(["']button\[data-action\]["']\)/);
+});
+
+
+test('Edit Save changes button submits the form instead of acting as a plain button', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  assert.match(popup, /button\.type = action === "save-edit-button" \? "submit" : "button"/);
+  assert.match(popup, /addEventListener\(["']submit["'],\s*async\s*\(event\)\s*=>\s*\{[\s\S]*?event\.preventDefault\(\)[\s\S]*?handleListAction\(["']save-edit["'],\s*editingId,\s*event\.target\)/);
+});

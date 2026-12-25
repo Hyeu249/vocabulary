@@ -89,7 +89,8 @@ function makeElement(tag, className, text) {
 
 function makeButton(text, className, action, title = text) {
   const button = makeElement("button", className, text);
-  button.type = "button";
+  // Save changes must submit the edit form; all other action buttons stay non-submit.
+  button.type = action === "save-edit-button" ? "submit" : "button";
   button.dataset.action = action;
   button.title = title;
   button.setAttribute("aria-label", title);
@@ -445,7 +446,9 @@ async function handleListAction(action, id, form) {
     if (duplicate) { setStatus("This word already exists in that category", "error"); return; }
     fresh.vocab[index] = { ...fresh.vocab[index], word: word.slice(0, MAX_WORD_LENGTH), meaning: String(data.get("meaning") || "").trim().slice(0, MAX_MEANING_LENGTH), pos: String(data.get("pos") || "").trim().slice(0, 80), category: category.slice(0, 80) };
     const categories = [...new Set([...fresh.categories, category])];
-    await storageSet({ vocab: fresh.vocab, categories }); editingId = null;
+    await storageSet({ vocab: fresh.vocab, categories });
+    editingId = null;
+    setStatus("Changes saved", "ok");
   } else if (action === "cancel-edit") {
     editingId = null;
   }
@@ -471,7 +474,9 @@ $("#tabFlash").addEventListener("click", () => showView("flash"));
 $("#tabSettings").addEventListener("click", () => showView("settings"));
 
 $("#listView").addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-action]");
+  // The edit form itself also has data-action="save-edit". Only buttons
+  // should be treated as click actions, otherwise input clicks rerender the form.
+  const button = event.target.closest("button[data-action]");
   if (!button) return;
   try {
     const action = button.dataset.action;
