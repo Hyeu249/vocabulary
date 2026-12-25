@@ -7,6 +7,8 @@ function removePanel() {
     panel.remove();
     panel = null;
   }
+  // Dừng giọng đọc nếu người dùng đóng khung lưu từ.
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
 }
 
 function removeIcon() {
@@ -179,6 +181,57 @@ function showPanel(rect) {
     });
   });
 
+  // Nút nghe thử bằng giọng đọc có sẵn trên thiết bị, không gọi API ngoài.
+  const previewBtn = document.createElement("button");
+  previewBtn.type = "button";
+  previewBtn.innerText = "🔊 Nghe thử";
+  previewBtn.style.cssText = `
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(124,77,255,0.35);
+    cursor: pointer;
+    background: #f5f1ff;
+    color: #6035c7;
+    font-weight: 600;
+    font-size: 13px;
+  `;
+
+  const speechStatus = document.createElement("small");
+  speechStatus.style.cssText = "color:#666;font-size:11px;text-align:center;min-height:14px;";
+
+  previewBtn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+      speechStatus.textContent = "Thiết bị/trình duyệt không hỗ trợ đọc văn bản.";
+      return;
+    }
+
+    const textToSpeak = selectedText.trim();
+    if (!textToSpeak) return;
+
+    // Hủy lượt đọc trước để có thể nghe lại hoặc nghe từ khác ngay.
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(textToSpeak);
+    utterance.lang = "en-US";
+    utterance.rate = 0.9;
+    utterance.pitch = 1;
+
+    const voices = window.speechSynthesis.getVoices();
+    const englishVoice = voices.find((voice) => /^en-US$/i.test(voice.lang))
+      || voices.find((voice) => /^en(-|_)/i.test(voice.lang));
+    if (englishVoice) utterance.voice = englishVoice;
+
+    utterance.onstart = () => { speechStatus.textContent = "Đang phát âm…"; };
+    utterance.onend = () => { speechStatus.textContent = ""; };
+    utterance.onerror = (event) => {
+      speechStatus.textContent = event.error === "canceled" ? "" : "Không thể phát âm trên thiết bị này.";
+    };
+
+    window.speechSynthesis.speak(utterance);
+  });
+
   const btn = document.createElement("button");
   btn.innerText = "Save";
 
@@ -246,6 +299,8 @@ function showPanel(rect) {
   panel.appendChild(meaningInput);
   panel.appendChild(posInput);
   panel.appendChild(categorySelect);
+  panel.appendChild(previewBtn);
+  panel.appendChild(speechStatus);
   panel.appendChild(btn);
 
   document.body.appendChild(panel);
