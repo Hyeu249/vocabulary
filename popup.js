@@ -363,6 +363,7 @@ function renderSettings() {
       "autoSpeakOnSelect",
       "speechVoiceURI",
       "speechLanguage",
+      "speechRate",
     ],
     (res) => {
       const categories = res.categories || ["default"];
@@ -370,6 +371,9 @@ function renderSettings() {
       const autoSpeakOnSelect = res.autoSpeakOnSelect === true;
       const speechVoiceURI = res.speechVoiceURI || "";
       const speechLanguage = res.speechLanguage || "en";
+      let speechRate = Number.isFinite(Number(res.speechRate))
+        ? Math.min(2, Math.max(0.5, Number(res.speechRate)))
+        : 0.9;
 
       container.innerHTML = `
       <div class="settings">
@@ -386,6 +390,12 @@ function renderSettings() {
           <div style="margin-top:14px; text-align:left;">
             <label for="speechLanguageSelect" style="display:block; font-weight:600; margin-bottom:6px;">Language</label>
             <select id="speechLanguageSelect" style="width:100%; padding:9px; border:1px solid #ddd; border-radius:8px; background:#fff; margin-bottom:10px;"></select>
+            <label for="speechRate" style="display:flex; justify-content:space-between; font-weight:600; margin:12px 0 6px;">
+              <span>Reading speed</span>
+              <output id="speechRateValue">${speechRate.toFixed(1)}x</output>
+            </label>
+            <input id="speechRate" type="range" min="0.5" max="2" step="0.1" value="${speechRate}" style="width:100%; accent-color:#6d4aff;" />
+            <small style="display:block; color:#666; margin:2px 0 12px;">0.5x (slow) – 2.0x (fast)</small>
             <label for="speechVoiceSelect" style="display:block; font-weight:600; margin-bottom:6px;">Voice</label>
             <select id="speechVoiceSelect" style="width:100%; padding:9px; border:1px solid #ddd; border-radius:8px; background:#fff;">
               <option value="">System default voice</option>
@@ -461,6 +471,14 @@ function renderSettings() {
       const languageSelect = document.getElementById("speechLanguageSelect");
       const voiceSelect = document.getElementById("speechVoiceSelect");
       const voiceStatus = document.getElementById("voiceStatus");
+      const speechRateInput = document.getElementById("speechRate");
+      const speechRateValue = document.getElementById("speechRateValue");
+      speechRateInput.oninput = () => {
+        const rate = Number(speechRateInput.value);
+        speechRate = rate;
+        speechRateValue.textContent = `${rate.toFixed(1)}x`;
+        chrome.storage.local.set({ speechRate: rate });
+      };
       let availableVoices = [];
       let selectedLanguage = speechLanguage;
 
@@ -594,7 +612,7 @@ function renderSettings() {
         const voice = selectedVoice || fallbackVoice;
         utterance.lang = voice?.lang || selectedLanguage;
         if (voice) utterance.voice = voice;
-        utterance.rate = 0.9;
+        utterance.rate = speechRate;
         utterance.onstart = () => {
           voiceStatus.textContent = "Playing voice preview…";
         };

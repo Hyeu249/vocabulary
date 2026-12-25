@@ -10,10 +10,13 @@ function speakSelectedText(text) {
   // Không xếp chồng giọng đọc khi người dùng chọn đoạn mới.
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(textToSpeak);
-  utterance.rate = 0.9;
   utterance.pitch = 1;
 
-  chrome.storage.local.get(["speechVoiceURI", "speechLanguage"], (res) => {
+  chrome.storage.local.get(["speechVoiceURI", "speechLanguage", "speechRate"], (res) => {
+    const speechRate = Number.isFinite(Number(res.speechRate))
+      ? Math.min(2, Math.max(0.5, Number(res.speechRate)))
+      : 0.9;
+    utterance.rate = speechRate;
     const language = res.speechLanguage || "en";
     const voices = window.speechSynthesis.getVoices();
     const matchesLanguage = (voice) => voice.lang.toLowerCase() === language.toLowerCase()
@@ -244,10 +247,13 @@ function showPanel(rect) {
     // Hủy lượt đọc trước để có thể nghe lại hoặc nghe từ khác ngay.
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    utterance.rate = 0.9;
     utterance.pitch = 1;
 
-    chrome.storage.local.get(["speechVoiceURI", "speechLanguage"], (res) => {
+    chrome.storage.local.get(["speechVoiceURI", "speechLanguage", "speechRate"], (res) => {
+      const speechRate = Number.isFinite(Number(res.speechRate))
+        ? Math.min(2, Math.max(0.5, Number(res.speechRate)))
+        : 0.9;
+      utterance.rate = speechRate;
       const language = res.speechLanguage || "en";
       const voices = window.speechSynthesis.getVoices();
       const matchesLanguage = (voice) => voice.lang.toLowerCase() === language.toLowerCase()
