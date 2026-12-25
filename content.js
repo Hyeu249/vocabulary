@@ -107,8 +107,9 @@
     close.addEventListener("click", closeTools);
     heading.append(title, close);
     const selected = document.createElement("div"); selected.className = "vocab-selected"; selected.textContent = selectedText;
-    const meaning = document.createElement("input"); meaning.className = "vocab-field"; meaning.placeholder = "Meaning / translation"; meaning.maxLength = 5000;
-    const pos = document.createElement("input"); pos.className = "vocab-field"; pos.placeholder = "Part of speech (noun, verb…)"; pos.maxLength = 80;
+    const meaning = document.createElement("input"); meaning.className = "vocab-field"; meaning.placeholder = "Meaning / translation"; meaning.maxLength = 5000; meaning.setAttribute("aria-label", "Meaning");
+    const pos = document.createElement("input"); pos.className = "vocab-field"; pos.placeholder = "Part of speech (noun, verb…)"; pos.maxLength = 80; pos.setAttribute("aria-label", "Part of speech");
+    const ipa = document.createElement("input"); ipa.className = "vocab-field"; ipa.placeholder = "IPA pronunciation / phiên âm"; ipa.maxLength = 120; ipa.setAttribute("aria-label", "IPA pronunciation");
     const category = document.createElement("select"); category.className = "vocab-field"; category.setAttribute("aria-label", "Category");
     const status = document.createElement("small"); status.className = "vocab-status"; status.setAttribute("role", "status");
     const actions = document.createElement("div"); actions.className = "vocab-actions";
@@ -119,7 +120,7 @@
     save.addEventListener("click", () => {
       save.disabled = true;
       save.textContent = "Saving…";
-      chrome.runtime.sendMessage({ type: "SAVE_WORD", text: selectedText, meaning: meaning.value, pos: pos.value, category: category.value || DEFAULT_CATEGORY }, (response) => {
+      chrome.runtime.sendMessage({ type: "SAVE_WORD", text: selectedText, meaning: meaning.value, pos: pos.value, ipa: ipa.value, category: category.value || DEFAULT_CATEGORY }, (response) => {
         if (chrome.runtime.lastError || !response?.ok) {
           status.textContent = chrome.runtime.lastError?.message || response?.error || "Could not save this word.";
           save.disabled = false;
@@ -131,7 +132,7 @@
       });
     });
     actions.append(listen, cancel);
-    panel.append(heading, selected, meaning, pos, category, actions, save, status);
+    panel.append(heading, selected, meaning, pos, ipa, category, actions, save, status);
     shadow.append(panel);
 
     chrome.storage.local.get({ categories: [DEFAULT_CATEGORY] }, (result) => {
@@ -140,7 +141,24 @@
       category.replaceChildren();
       all.forEach((name) => { const option = document.createElement("option"); option.value = name; option.textContent = name; category.append(option); });
     });
-    meaning.focus();
+    status.textContent = "Đang tra nghĩa tiếng Việt, loại từ và IPA Mỹ…";
+    chrome.runtime.sendMessage({ type: "LOOKUP_WORD", text: selectedText }, (result) => {
+      if (!panel || !panel.isConnected) return;
+      if (chrome.runtime.lastError || !result?.ok) {
+        status.textContent = result?.error || "Không thể tự tra cứu. Bạn có thể nhập các trường thủ công.";
+        meaning.focus();
+        return;
+      }
+      if (!meaning.value) meaning.value = result.meaning || "";
+      if (!pos.value) pos.value = result.pos || "";
+      if (!ipa.value) ipa.value = result.ipa || "";
+      const ipaLabel = result.ipa ? (result.accent === "US" ? "IPA Mỹ" : "IPA (chưa xác định giọng)") : "";
+      const completed = [result.meaning && "nghĩa tiếng Việt", result.pos && "loại từ", ipaLabel].filter(Boolean);
+      status.textContent = completed.length === 3
+        ? "Đã điền nghĩa tiếng Việt, loại từ và IPA Mỹ. Bạn có thể sửa trước khi lưu."
+        : `Đã lấy được ${completed.join(", ") || "một phần dữ liệu"}. Trường còn thiếu có thể nhập thủ công.`;
+      meaning.focus();
+    });
   }
 
   function handleSelection(event) {

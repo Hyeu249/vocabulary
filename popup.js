@@ -59,6 +59,7 @@ function normalizeEntry(entry) {
     word,
     meaning: safeText(entry.meaning).trim().slice(0, MAX_MEANING_LENGTH),
     pos: safeText(entry.pos).trim().slice(0, 80),
+    ipa: safeText(entry.ipa).trim().slice(0, 120),
     category,
     time: safeText(entry.time) || new Date().toISOString(),
     mastered: entry.mastered === true,
@@ -127,11 +128,13 @@ function buildEditForm(item) {
   meaning.name = "meaning"; meaning.value = item.meaning; meaning.maxLength = MAX_MEANING_LENGTH; meaning.placeholder = "Meaning"; meaning.setAttribute("aria-label", "Meaning");
   const pos = makeElement("input", "field");
   pos.name = "pos"; pos.value = item.pos; pos.maxLength = 80; pos.placeholder = "Part of speech"; pos.setAttribute("aria-label", "Part of speech");
+  const ipa = makeElement("input", "field");
+  ipa.name = "ipa"; ipa.value = item.ipa || ""; ipa.maxLength = 120; ipa.placeholder = "IPA pronunciation"; ipa.setAttribute("aria-label", "IPA pronunciation");
   const category = makeElement("input", "field");
   category.name = "category"; category.value = item.category; category.maxLength = 80; category.placeholder = "Category"; category.required = true; category.setAttribute("aria-label", "Category");
   const actions = makeElement("div", "settings-actions");
   actions.append(makeButton("Save changes", "primary-btn", "save-edit-button"), makeButton("Cancel", "secondary-btn", "cancel-edit"));
-  form.append(heading, word, meaning, pos, category, actions);
+  form.append(heading, word, meaning, pos, ipa, category, actions);
   return form;
 }
 
@@ -142,6 +145,7 @@ function buildWordRow(item) {
   const titleLine = makeElement("div", "word-title-line");
   titleLine.append(makeElement("strong", "word-title", item.word));
   if (item.pos) titleLine.append(makeElement("span", "word-pos", `(${item.pos})`));
+  if (item.ipa) titleLine.append(makeElement("span", "word-pos", item.ipa));
   titleLine.append(makeElement("span", "category-chip", item.category));
   main.append(titleLine, makeElement("p", "word-meaning", item.meaning || "No meaning added yet"));
   const actions = makeElement("div", "word-actions");
@@ -162,7 +166,7 @@ async function renderWordRows() {
     const vocab = await getVisibleVocabulary(true);
     if (renderId !== wordRowsRenderId || !list.isConnected) return;
     const keyword = searchKeyword.trim().toLocaleLowerCase();
-    const filtered = vocab.filter((item) => [item.word, item.meaning, item.pos, item.category].some((value) => value.toLocaleLowerCase().includes(keyword)));
+    const filtered = vocab.filter((item) => [item.word, item.meaning, item.pos, item.ipa, item.category].some((value) => value.toLocaleLowerCase().includes(keyword)));
     if (!filtered.length) {
       showEmpty(list, vocab.length ? "No matching words" : "Your word bank is empty", vocab.length ? "Try another search term or category." : "Select a word on any website and save it with the Vocab Saver button.", vocab.length ? "🔎" : "✨");
       return;
@@ -218,7 +222,7 @@ async function renderFlashcard() {
     const track = makeElement("div", "progress-track");
     const fill = makeElement("div", "progress-fill"); fill.style.width = `${((currentIndex + 1) / list.length) * 100}%`; track.append(fill);
     const word = makeElement("h2", "flash-word", item.word);
-    const pos = makeElement("p", "flash-pos", item.pos || "");
+    const pos = makeElement("p", "flash-pos", [item.pos, item.ipa].filter(Boolean).join(" · "));
     const meaning = makeElement("p", "flash-meaning", showMeaning ? (item.meaning || "No meaning added yet") : "Tap Show meaning to reveal the answer");
     const actions = makeElement("div", "flash-actions");
     const previous = makeButton("← Previous", "secondary-btn", "flash-prev"); previous.disabled = list.length < 2;
@@ -408,7 +412,7 @@ async function importVocabulary(event) {
     const imported = parsed.map((entry, index) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`Entry ${index + 1} is not an object.`);
       if (typeof entry.word !== "string" || !entry.word.trim()) throw new Error(`Entry ${index + 1} has no valid word.`);
-      for (const field of ["meaning", "pos", "category", "id", "time"]) if (entry[field] !== undefined && typeof entry[field] !== "string") throw new Error(`Entry ${index + 1}: ${field} must be text.`);
+      for (const field of ["meaning", "pos", "ipa", "category", "id", "time"]) if (entry[field] !== undefined && typeof entry[field] !== "string") throw new Error(`Entry ${index + 1}: ${field} must be text.`);
       if (entry.mastered !== undefined && typeof entry.mastered !== "boolean") throw new Error(`Entry ${index + 1}: mastered must be true or false.`);
       return normalizeEntry(entry, index);
     });
@@ -444,7 +448,7 @@ async function handleListAction(action, id, form) {
     if (!word) { setStatus("Word is required", "error"); return; }
     const duplicate = fresh.vocab.some((item, itemIndex) => itemIndex !== index && item.word.toLocaleLowerCase() === word.toLocaleLowerCase() && item.category.toLocaleLowerCase() === category.toLocaleLowerCase());
     if (duplicate) { setStatus("This word already exists in that category", "error"); return; }
-    fresh.vocab[index] = { ...fresh.vocab[index], word: word.slice(0, MAX_WORD_LENGTH), meaning: String(data.get("meaning") || "").trim().slice(0, MAX_MEANING_LENGTH), pos: String(data.get("pos") || "").trim().slice(0, 80), category: category.slice(0, 80) };
+    fresh.vocab[index] = { ...fresh.vocab[index], word: word.slice(0, MAX_WORD_LENGTH), meaning: String(data.get("meaning") || "").trim().slice(0, MAX_MEANING_LENGTH), pos: String(data.get("pos") || "").trim().slice(0, 80), ipa: String(data.get("ipa") || "").trim().slice(0, 120), category: category.slice(0, 80) };
     const categories = [...new Set([...fresh.categories, category])];
     await storageSet({ vocab: fresh.vocab, categories });
     editingId = null;
