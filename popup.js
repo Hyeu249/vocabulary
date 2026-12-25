@@ -2,6 +2,11 @@ const DEFAULT_CATEGORY = "default";
 const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
 const MAX_WORD_LENGTH = 500;
 const MAX_MEANING_LENGTH = 5000;
+const LANGUAGE_OPTIONS = [
+  ["en", "English"], ["vi", "Vietnamese"], ["es", "Spanish"], ["fr", "French"],
+  ["de", "German"], ["it", "Italian"], ["pt", "Portuguese"], ["ja", "Japanese"],
+  ["ko", "Korean"], ["zh", "Chinese"], ["ru", "Russian"], ["th", "Thai"], ["id", "Indonesian"],
+];
 
 let currentView = "list";
 let searchKeyword = "";
@@ -60,6 +65,8 @@ function normalizeEntry(entry) {
     meaning: safeText(entry.meaning).trim().slice(0, MAX_MEANING_LENGTH),
     pos: safeText(entry.pos).trim().slice(0, 80),
     ipa: safeText(entry.ipa).trim().slice(0, 120),
+    sourceLanguage: safeText(entry.sourceLanguage, "en") || "en",
+    targetLanguage: safeText(entry.targetLanguage, "vi") || "vi",
     category,
     time: safeText(entry.time) || new Date().toISOString(),
     mastered: entry.mastered === true,
@@ -263,11 +270,26 @@ async function renderSettings() {
   const container = $("#settingsView");
   container.replaceChildren();
   try {
-    const result = await storageGet({ categories: [DEFAULT_CATEGORY], targetCategory: [DEFAULT_CATEGORY], autoSpeakOnSelect: false, speechVoiceURI: "", speechLanguage: "en", speechRate: 0.9 });
+    const result = await storageGet({ categories: [DEFAULT_CATEGORY], targetCategory: [DEFAULT_CATEGORY], autoSpeakOnSelect: false, speechVoiceURI: "", speechLanguage: "en", fromLanguage: "en", toLanguage: "vi", speechRate: 0.9 });
     const { categories } = await getVocabulary();
     if (renderId !== settingsRenderId || !container.isConnected) return;
     const targetCategory = Array.isArray(result.targetCategory) && result.targetCategory.length ? result.targetCategory : [DEFAULT_CATEGORY];
     const settings = makeElement("div", "settings-stack");
+
+    const languagePairCard = makeElement("section", "settings-card");
+    languagePairCard.append(makeElement("h3", "", "Language pair"));
+    const pairHelp = makeElement("small", "help-text", "From is the original language of Word, IPA and Voice. To is the language used for Meaning.");
+    const fromLabel = makeElement("label", "form-label", "From (source language)"); fromLabel.htmlFor = "fromLanguageSelect";
+    const fromSelect = makeElement("select", "select-field"); fromSelect.id = "fromLanguageSelect";
+    const toLabel = makeElement("label", "form-label", "To (meaning language)"); toLabel.htmlFor = "toLanguageSelect";
+    const toSelect = makeElement("select", "select-field"); toSelect.id = "toLanguageSelect";
+    LANGUAGE_OPTIONS.forEach(([code, name]) => {
+      const fromOption = makeElement("option", "", `${name} (${code})`); fromOption.value = code; fromSelect.append(fromOption);
+      const toOption = makeElement("option", "", `${name} (${code})`); toOption.value = code; toSelect.append(toOption);
+    });
+    fromSelect.value = LANGUAGE_OPTIONS.some(([code]) => code === result.fromLanguage) ? result.fromLanguage : "en";
+    toSelect.value = LANGUAGE_OPTIONS.some(([code]) => code === result.toLanguage) ? result.toLanguage : "vi";
+    languagePairCard.append(pairHelp, fromLabel, fromSelect, toLabel, toSelect);
 
     const pronunciation = makeElement("section", "settings-card");
     pronunciation.append(makeElement("h3", "", "Pronunciation"));
@@ -275,7 +297,7 @@ async function renderSettings() {
     const autoCopy = makeElement("span", "setting-copy"); autoCopy.append(makeElement("strong", "", "Auto-play selected text"), makeElement("small", "", "Read highlighted text on webpages automatically."));
     const autoToggle = makeElement("input", "toggle"); autoToggle.type = "checkbox"; autoToggle.checked = result.autoSpeakOnSelect === true; autoToggle.id = "autoSpeakOnSelect";
     autoRow.append(autoCopy, autoToggle);
-    const languageLabel = makeElement("label", "form-label", "Language"); languageLabel.htmlFor = "speechLanguageSelect";
+    const languageLabel = makeElement("label", "form-label", "Voice language (follows From)"); languageLabel.htmlFor = "speechLanguageSelect";
     const languageSelect = makeElement("select", "select-field"); languageSelect.id = "speechLanguageSelect";
     const rateLabel = makeElement("div", "range-row"); rateLabel.append(makeElement("label", "", "Reading speed"));
     const rate = Number.isFinite(Number(result.speechRate)) ? Math.min(2, Math.max(0.5, Number(result.speechRate))) : 0.9;
@@ -316,10 +338,10 @@ async function renderSettings() {
     const resetButton = makeButton("Reset mastered status", "secondary-btn", "reset-progress"); resetButton.style.width = "100%"; resetButton.style.marginTop = "9px";
     const clearButton = makeButton("Clear all vocabulary", "danger-btn", "clear-all"); clearButton.style.width = "100%"; clearButton.style.marginTop = "7px";
     dataCard.append(dataActions, resetButton, clearButton);
-    settings.append(pronunciation, categoryCard, dataCard);
+    settings.append(languagePairCard, pronunciation, categoryCard, dataCard);
     container.append(settings);
 
-    selectedLanguage = safeText(result.speechLanguage, "en") || "en";
+    selectedLanguage = fromSelect.value;
     const populateVoices = () => {
       voiceList = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
       const languages = [...new Set(["en", "vi", ...voiceList.map((voice) => (voice.lang || "").split("-")[0].toLowerCase()).filter(Boolean)])].sort((a, b) => a === "en" ? -1 : b === "en" ? 1 : a.localeCompare(b));
@@ -327,6 +349,7 @@ async function renderSettings() {
       languageSelect.replaceChildren();
       languages.forEach((code) => { const option = makeElement("option", "", `${code.toUpperCase()} — ${code}`); option.value = code; languageSelect.append(option); });
       languageSelect.value = selectedLanguage;
+      languageSelect.disabled = true;
       voiceSelect.replaceChildren();
       const systemOption = makeElement("option", "", "System default"); systemOption.value = ""; voiceSelect.append(systemOption);
       voiceList.filter((voice) => languageMatches(voice, selectedLanguage)).sort((a, b) => a.name.localeCompare(b.name)).forEach((voice) => { const option = makeElement("option", "", `${voice.name} (${voice.lang})`); option.value = voice.voiceURI; voiceSelect.append(option); });
@@ -336,11 +359,24 @@ async function renderSettings() {
     populateVoices();
     if (window.speechSynthesis) window.speechSynthesis.onvoiceschanged = populateVoices;
     autoToggle.addEventListener("change", () => storageSet({ autoSpeakOnSelect: autoToggle.checked }).then(() => setStatus("Settings saved", "ok")).catch((error) => setStatus(error.message, "error")));
-    languageSelect.addEventListener("change", async () => { selectedLanguage = languageSelect.value; result.speechVoiceURI = ""; await storageSet({ speechLanguage: selectedLanguage, speechVoiceURI: "" }); populateVoices(); });
+    languagePairCard.addEventListener("change", async (event) => {
+      if (event.target !== fromSelect && event.target !== toSelect) return;
+      const nextFrom = fromSelect.value;
+      const nextTo = toSelect.value;
+      const sourceChanged = selectedLanguage !== nextFrom;
+      selectedLanguage = nextFrom;
+      if (sourceChanged) result.speechVoiceURI = "";
+      await storageSet({ fromLanguage: nextFrom, toLanguage: nextTo, speechLanguage: nextFrom, ...(sourceChanged ? { speechVoiceURI: "" } : {}) });
+      populateVoices();
+      setStatus("Language pair saved", "ok");
+    });
     voiceSelect.addEventListener("change", () => storageSet({ speechVoiceURI: voiceSelect.value, speechLanguage: selectedLanguage }).then(() => setStatus("Voice saved", "ok")).catch((error) => setStatus(error.message, "error")));
     rateInput.addEventListener("input", () => { rateOutput.textContent = `${Number(rateInput.value).toFixed(1)}x`; });
     rateInput.addEventListener("change", () => storageSet({ speechRate: Number(rateInput.value) }).then(() => setStatus("Reading speed saved", "ok")).catch((error) => setStatus(error.message, "error")));
-    preview.addEventListener("click", () => { const samples = { en: "Hello! This is a preview of your selected voice.", vi: "Xin chào! Đây là giọng đọc bạn đã chọn." }; speakText(samples[selectedLanguage] || samples.en, selectedLanguage, voiceSelect.value, rateInput.value); });
+    preview.addEventListener("click", () => {
+      const samples = { en: "Hello! This is a preview of your selected voice.", vi: "Xin chào! Đây là giọng đọc bạn đã chọn.", es: "Hola. Esta es una prueba de voz.", fr: "Bonjour. Ceci est un aperçu de la voix.", de: "Hallo. Dies ist eine Vorschau der Stimme.", it: "Ciao. Questa è un'anteprima della voce.", pt: "Olá. Esta é uma prévia da voz.", ja: "こんにちは。音声のプレビューです。", ko: "안녕하세요. 음성 미리 듣기입니다.", zh: "你好，这是语音预览。", ru: "Здравствуйте. Это предварительное прослушивание голоса.", th: "สวัสดี นี่คือตัวอย่างเสียง", id: "Halo. Ini adalah pratinjau suara." };
+      speakText(samples[selectedLanguage] || samples.en, selectedLanguage, voiceSelect.value, rateInput.value);
+    });
     categoryList.addEventListener("change", async (event) => {
       if (!event.target.matches(".category-filter")) return;
       const selected = $$(".category-filter:checked", categoryList).map((checkbox) => checkbox.value);
@@ -412,13 +448,13 @@ async function importVocabulary(event) {
     const imported = parsed.map((entry, index) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`Entry ${index + 1} is not an object.`);
       if (typeof entry.word !== "string" || !entry.word.trim()) throw new Error(`Entry ${index + 1} has no valid word.`);
-      for (const field of ["meaning", "pos", "ipa", "category", "id", "time"]) if (entry[field] !== undefined && typeof entry[field] !== "string") throw new Error(`Entry ${index + 1}: ${field} must be text.`);
+      for (const field of ["meaning", "pos", "ipa", "category", "id", "time", "sourceLanguage", "targetLanguage"]) if (entry[field] !== undefined && typeof entry[field] !== "string") throw new Error(`Entry ${index + 1}: ${field} must be text.`);
       if (entry.mastered !== undefined && typeof entry.mastered !== "boolean") throw new Error(`Entry ${index + 1}: mastered must be true or false.`);
       return normalizeEntry(entry, index);
     });
     const fresh = await getVocabulary();
     const merged = [...fresh.vocab];
-    const findIndex = (item) => merged.findIndex((existing) => existing.id === item.id || (existing.word.toLocaleLowerCase() === item.word.toLocaleLowerCase() && existing.category === item.category));
+    const findIndex = (item) => merged.findIndex((existing) => existing.id === item.id || (existing.word.toLocaleLowerCase() === item.word.toLocaleLowerCase() && existing.category === item.category && (existing.sourceLanguage || "en") === (item.sourceLanguage || "en") && (existing.targetLanguage || "vi") === (item.targetLanguage || "vi")));
     imported.forEach((item) => { const index = findIndex(item); if (index >= 0) merged[index] = { ...merged[index], ...item }; else merged.push(item); });
     const categories = [...new Set([...fresh.categories, ...imported.map((item) => item.category)])];
     await storageSet({ vocab: merged, categories });
@@ -446,7 +482,7 @@ async function handleListAction(action, id, form) {
     const word = String(data.get("word") || "").trim();
     const category = String(data.get("category") || "").trim() || DEFAULT_CATEGORY;
     if (!word) { setStatus("Word is required", "error"); return; }
-    const duplicate = fresh.vocab.some((item, itemIndex) => itemIndex !== index && item.word.toLocaleLowerCase() === word.toLocaleLowerCase() && item.category.toLocaleLowerCase() === category.toLocaleLowerCase());
+    const duplicate = fresh.vocab.some((item, itemIndex) => itemIndex !== index && item.word.toLocaleLowerCase() === word.toLocaleLowerCase() && item.category.toLocaleLowerCase() === category.toLocaleLowerCase() && (item.sourceLanguage || "en") === (fresh.vocab[index].sourceLanguage || "en") && (item.targetLanguage || "vi") === (fresh.vocab[index].targetLanguage || "vi"));
     if (duplicate) { setStatus("This word already exists in that category", "error"); return; }
     fresh.vocab[index] = { ...fresh.vocab[index], word: word.slice(0, MAX_WORD_LENGTH), meaning: String(data.get("meaning") || "").trim().slice(0, MAX_MEANING_LENGTH), pos: String(data.get("pos") || "").trim().slice(0, 80), ipa: String(data.get("ipa") || "").trim().slice(0, 120), category: category.slice(0, 80) };
     const categories = [...new Set([...fresh.categories, category])];
@@ -512,7 +548,7 @@ $("#flashView").addEventListener("click", async (event) => {
   if (action === "flash-prev") { currentIndex = Math.max(0, currentIndex - 1); showMeaning = false; renderFlashcard(); }
   if (action === "speak-word") {
     const list = await getVisibleVocabulary(false); const item = list[currentIndex];
-    if (item) { const settings = await storageGet({ speechLanguage: "en", speechVoiceURI: "", speechRate: 0.9 }); speakText(item.word, settings.speechLanguage, settings.speechVoiceURI, settings.speechRate); }
+    if (item) { const settings = await storageGet({ fromLanguage: "en", speechLanguage: "en", speechVoiceURI: "", speechRate: 0.9 }); speakText(item.word, item.sourceLanguage || settings.fromLanguage || settings.speechLanguage, settings.speechVoiceURI, settings.speechRate); }
   }
   if (action === "flash-mastered") {
     const list = await getVisibleVocabulary(false); const item = list[currentIndex];

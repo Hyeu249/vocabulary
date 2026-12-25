@@ -191,3 +191,99 @@ test('IPA is normalized, editable, and accepted during JSON import', () => {
   assert.match(popup, /ipa: String\(data\.get\(\"ipa\"\)/);
   assert.match(popup, /\[\"meaning\", \"pos\", \"ipa\"/);
 });
+
+test('Language pair translates Meaning into To and requests pronunciation for From', async () => {
+  const requested = [];
+  const fetchImpl = async (url) => {
+    const value = String(url);
+    requested.push(value);
+    if (value.includes('clients5.google.com')) return { ok: true, json: async () => ['Hello'] };
+    if (value.includes('gargantuan.dev')) return { ok: true, json: async () => ({ pronunciations: [{ ipa: 'həˈloʊ' }] }) };
+    if (value.includes('dictionaryapi.dev')) return { ok: true, json: async () => [{ meanings: [{ partOfSpeech: 'interjection' }] }] };
+    throw new Error(`Unexpected lookup URL: ${value}`);
+  };
+  const harness = createBackgroundHarness(fetchImpl);
+  const result = await harness.send({ type: 'LOOKUP_WORD', text: 'xin chào', fromLanguage: 'vi', toLanguage: 'en' });
+  assert.equal(result.ok, true);
+  assert.equal(result.meaning, 'Hello');
+  assert.equal(result.meaningLanguage, 'en');
+  assert.equal(result.sourceLanguage, 'vi');
+  assert.equal(result.targetLanguage, 'en');
+  assert.equal(result.ipa, '');
+  assert.ok(requested.some((url) => url.includes('sl=vi&tl=en')));
+  assert.ok(!requested.some((url) => url.includes('gargantuan.dev')));
+});
+
+test('English IPA remains tied to From when Meaning is translated to another language', async () => {
+  const requested = [];
+  const fetchImpl = async (url) => {
+    const value = String(url);
+    requested.push(value);
+    if (value.includes('clients5.google.com')) return { ok: true, json: async () => ['Hola'] };
+    if (value.includes('gargantuan.dev')) return { ok: true, json: async () => ({ pronunciations: [{ ipa: 'bəˈnænə' }] }) };
+    if (value.includes('dictionaryapi.dev')) return { ok: true, json: async () => [{ meanings: [{ partOfSpeech: 'noun' }] }] };
+    throw new Error(`Unexpected lookup URL: ${value}`);
+  };
+  const harness = createBackgroundHarness(fetchImpl);
+  const result = await harness.send({ type: 'LOOKUP_WORD', text: 'banana', fromLanguage: 'en', toLanguage: 'es' });
+  assert.equal(result.meaning, 'Hola');
+  assert.equal(result.ipa, '/bəˈnænə/');
+  assert.equal(result.meaningLanguage, 'es');
+  assert.ok(requested.some((url) => url.includes('sl=en&tl=es')));
+});
+
+test('Saved vocabulary records its language pair without changing existing meanings', async () => {
+  const harness = createBackgroundHarness();
+  harness.data.vocab = [{ id: 'legacy-1', word: 'hello', meaning: 'Xin chào', ipa: '/həˈloʊ/', category: 'default', mastered: true }];
+  await harness.send({ type: 'SAVE_WORD', text: 'bonjour', meaning: 'Xin chào', sourceLanguage: 'fr', targetLanguage: 'vi' });
+  assert.equal(harness.data.vocab[0].meaning, 'Xin chào');
+  assert.equal(harness.data.vocab[0].ipa, '/həˈloʊ/');
+  assert.equal(harness.data.vocab[0].mastered, true);
+  assert.equal(harness.data.vocab[1].sourceLanguage, 'fr');
+  assert.equal(harness.data.vocab[1].targetLanguage, 'vi');
+});
+
+test('Settings expose From and To language controls with English to Vietnamese defaults', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  assert.match(popup, /fromLanguage: "en", toLanguage: "vi"/);
+  assert.match(popup, /fromLanguageSelect/);
+  assert.match(popup, /toLanguageSelect/);
+  assert.match(popup, /Voice language \(follows From\)/);
+});
+
+
+test('Saving the same spelling in another language pair creates a separate entry', async () => {
+  const harness = createBackgroundHarness();
+  await harness.send({ type: 'SAVE_WORD', text: 'gift', meaning: 'Món quà', sourceLanguage: 'en', targetLanguage: 'vi' });
+  await harness.send({ type: 'SAVE_WORD', text: 'gift', meaning: 'Độc', sourceLanguage: 'de', targetLanguage: 'vi' });
+  assert.equal(harness.data.vocab.length, 2);
+  assert.equal(harness.data.vocab[0].meaning, 'Món quà');
+  assert.equal(harness.data.vocab[1].meaning, 'Độc');
+  assert.equal(harness.data.vocab[0].sourceLanguage, 'en');
+  assert.equal(harness.data.vocab[1].sourceLanguage, 'de');
+});
+
+
+test('A non-English IPA returned by the source dictionary belongs to From, not To', async () => {
+  const fetchImpl = async (url) => {
+    const value = String(url);
+    if (value.includes('dictionaryapi.dev/api/v2/entries/es/hola')) {
+      return { ok: true, json: async () => [{ meanings: [{ partOfSpeech: 'interjection' }], phonetics: [{ text: '/ˈola/' }] }] };
+    }
+    if (value.includes('clients5.google.com')) return { ok: true, json: async () => ['Xin chào'] };
+    throw new Error(`Unexpected lookup URL: ${value}`);
+  };
+  const harness = createBackgroundHarness(fetchImpl);
+  const result = await harness.send({ type: 'LOOKUP_WORD', text: 'hola', fromLanguage: 'es', toLanguage: 'vi' });
+  assert.equal(result.meaning, 'Xin chào');
+  assert.equal(result.ipa, '/ˈola/');
+  assert.equal(result.meaningLanguage, 'vi');
+  assert.equal(result.sourceLanguage, 'es');
+});
+
+
+test('Legacy vocabulary keeps its original English to Vietnamese language pair', () => {
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  assert.match(popup, /sourceLanguage: safeText\(entry\.sourceLanguage, "en"\) \|\| "en"/);
+  assert.match(popup, /targetLanguage: safeText\(entry\.targetLanguage, "vi"\) \|\| "vi"/);
+});

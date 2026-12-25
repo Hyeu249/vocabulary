@@ -70,11 +70,11 @@
       if (statusElement) statusElement.textContent = "Speech is not supported by this browser.";
       return;
     }
-    chrome.storage.local.get({ speechVoiceURI: "", speechLanguage: "en", speechRate: 0.9 }, (settings) => {
+    chrome.storage.local.get({ speechVoiceURI: "", speechLanguage: "en", fromLanguage: "en", speechRate: 0.9 }, (settings) => {
       const utterance = new SpeechSynthesisUtterance(text);
       const rate = Number(settings.speechRate);
       utterance.rate = Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 0.9;
-      const language = settings.speechLanguage || "en";
+      const language = settings.fromLanguage || settings.speechLanguage || "en";
       const voices = window.speechSynthesis.getVoices();
       const matches = (voice) => (voice.lang || "").toLowerCase() === language.toLowerCase() || (voice.lang || "").toLowerCase().startsWith(`${language.toLowerCase()}-`);
       const voice = voices.find((item) => item.voiceURI === settings.speechVoiceURI && matches(item)) || voices.find(matches);
@@ -120,15 +120,17 @@
     save.addEventListener("click", () => {
       save.disabled = true;
       save.textContent = "Saving…";
-      chrome.runtime.sendMessage({ type: "SAVE_WORD", text: selectedText, meaning: meaning.value, pos: pos.value, ipa: ipa.value, category: category.value || DEFAULT_CATEGORY }, (response) => {
-        if (chrome.runtime.lastError || !response?.ok) {
-          status.textContent = chrome.runtime.lastError?.message || response?.error || "Could not save this word.";
-          save.disabled = false;
-          save.textContent = "Try again";
-          return;
-        }
-        status.textContent = response.updated ? "Existing word updated." : "Word saved successfully.";
-        window.setTimeout(closeTools, 500);
+      chrome.storage.local.get({ fromLanguage: "en", toLanguage: "vi" }, (pair) => {
+        chrome.runtime.sendMessage({ type: "SAVE_WORD", text: selectedText, meaning: meaning.value, pos: pos.value, ipa: ipa.value, category: category.value || DEFAULT_CATEGORY, sourceLanguage: pair.fromLanguage, targetLanguage: pair.toLanguage }, (response) => {
+          if (chrome.runtime.lastError || !response?.ok) {
+            status.textContent = chrome.runtime.lastError?.message || response?.error || "Could not save this word.";
+            save.disabled = false;
+            save.textContent = "Try again";
+            return;
+          }
+          status.textContent = response.updated ? "Existing word updated." : "Word saved successfully.";
+          window.setTimeout(closeTools, 500);
+        });
       });
     });
     actions.append(listen, cancel);
@@ -141,8 +143,9 @@
       category.replaceChildren();
       all.forEach((name) => { const option = document.createElement("option"); option.value = name; option.textContent = name; category.append(option); });
     });
-    status.textContent = "Đang tra nghĩa tiếng Việt, loại từ và IPA Mỹ…";
-    chrome.runtime.sendMessage({ type: "LOOKUP_WORD", text: selectedText }, (result) => {
+    status.textContent = "Đang tra nghĩa, loại từ và phiên âm theo cặp ngôn ngữ…";
+    chrome.storage.local.get({ fromLanguage: "en", toLanguage: "vi" }, (pair) => {
+    chrome.runtime.sendMessage({ type: "LOOKUP_WORD", text: selectedText, fromLanguage: pair.fromLanguage, toLanguage: pair.toLanguage }, (result) => {
       if (!panel || !panel.isConnected) return;
       if (chrome.runtime.lastError || !result?.ok) {
         status.textContent = result?.error || "Không thể tự tra cứu. Bạn có thể nhập các trường thủ công.";
@@ -152,12 +155,12 @@
       if (!meaning.value) meaning.value = result.meaning || "";
       if (!pos.value) pos.value = result.pos || "";
       if (!ipa.value) ipa.value = result.ipa || "";
-      const ipaLabel = result.ipa ? (result.accent === "US" ? "IPA Mỹ" : "IPA (chưa xác định giọng)") : "";
-      const completed = [result.meaning && "nghĩa tiếng Việt", result.pos && "loại từ", ipaLabel].filter(Boolean);
-      status.textContent = completed.length === 3
-        ? "Đã điền nghĩa tiếng Việt, loại từ và IPA Mỹ. Bạn có thể sửa trước khi lưu."
-        : `Đã lấy được ${completed.join(", ") || "một phần dữ liệu"}. Trường còn thiếu có thể nhập thủ công.`;
+      const ipaLabel = result.ipa ? (result.accent === "US" ? "IPA Mỹ" : "IPA") : "";
+      const completed = [result.meaning && "meaning", result.pos && "part of speech", ipaLabel].filter(Boolean);
+      const missingIpaNote = !result.ipa ? " IPA chưa có nguồn phù hợp cho ngôn ngữ From này; bạn có thể nhập thủ công." : "";
+      status.textContent = `Đã lấy ${completed.join(", ") || "một phần dữ liệu"}. Meaning sẽ hiển thị theo To; IPA và Voice theo From.${missingIpaNote}`;
       meaning.focus();
+    });
     });
   }
 

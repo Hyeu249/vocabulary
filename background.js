@@ -1,6 +1,21 @@
 const DEFAULT_CATEGORY = "default";
 const MAX_WORD_LENGTH = 500;
 const MAX_TEXT_LENGTH = 5000;
+const DEFAULT_FROM_LANGUAGE = "en";
+const DEFAULT_TO_LANGUAGE = "vi";
+const SUPPORTED_LANGUAGES = new Set(["en", "vi", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "ru", "th", "id"]);
+
+function normalizeLanguage(value, fallback) {
+  const code = normalizeText(value, 12).toLowerCase();
+  return SUPPORTED_LANGUAGES.has(code) ? code : fallback;
+}
+
+function normalizeLanguagePair(message = {}) {
+  return {
+    fromLanguage: normalizeLanguage(message.fromLanguage, DEFAULT_FROM_LANGUAGE),
+    toLanguage: normalizeLanguage(message.toLanguage, DEFAULT_TO_LANGUAGE),
+  };
+}
 let saveQueue = Promise.resolve();
 
 function normalizeText(value, maxLength = MAX_TEXT_LENGTH) {
@@ -13,7 +28,9 @@ function validateSaveMessage(message) {
     && (message.meaning === undefined || typeof message.meaning === "string")
     && (message.pos === undefined || typeof message.pos === "string")
     && (message.ipa === undefined || typeof message.ipa === "string")
-    && (message.category === undefined || typeof message.category === "string"));
+    && (message.category === undefined || typeof message.category === "string")
+    && (message.sourceLanguage === undefined || typeof message.sourceLanguage === "string")
+    && (message.targetLanguage === undefined || typeof message.targetLanguage === "string"));
 }
 
 function saveVocabulary(message) {
@@ -27,12 +44,18 @@ function saveVocabulary(message) {
     chrome.storage.local.get({ vocab: [], categories: [DEFAULT_CATEGORY] }, (result) => {
       if (chrome.runtime.lastError) return resolve({ ok: false, error: chrome.runtime.lastError.message });
       const vocab = Array.isArray(result.vocab) ? result.vocab.filter((item) => item && typeof item === "object") : [];
-      const index = vocab.findIndex((item) => typeof item.word === "string"
-        && item.word.trim().toLocaleLowerCase() === word.toLocaleLowerCase()
-        && (item.category || DEFAULT_CATEGORY) === category);
+      const pair = normalizeLanguagePair({ fromLanguage: message.sourceLanguage, toLanguage: message.targetLanguage });
+      const index = vocab.findIndex((item) => {
+        const savedPair = normalizeLanguagePair({ fromLanguage: item.sourceLanguage, toLanguage: item.targetLanguage });
+        return typeof item.word === "string"
+          && item.word.trim().toLocaleLowerCase() === word.toLocaleLowerCase()
+          && (item.category || DEFAULT_CATEGORY) === category
+          && savedPair.fromLanguage === pair.fromLanguage
+          && savedPair.toLanguage === pair.toLanguage;
+      });
       const previous = index >= 0 ? vocab[index] : null;
       const id = previous?.id || (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
-      const entry = { id, word, meaning: meaning || previous?.meaning || "", pos: pos || previous?.pos || "", ipa: ipa || previous?.ipa || "", category, time: new Date().toISOString(), mastered: previous?.mastered === true };
+      const entry = { id, word, meaning: meaning || previous?.meaning || "", pos: pos || previous?.pos || "", ipa: ipa || previous?.ipa || "", sourceLanguage: pair.fromLanguage, targetLanguage: pair.toLanguage, category, time: new Date().toISOString(), mastered: previous?.mastered === true };
       const nextVocab = [...vocab];
       if (index >= 0) nextVocab[index] = entry;
       else nextVocab.push(entry);
@@ -137,19 +160,18 @@ function parseGoogleDictionaryTranslation(payload) {
   return "";
 }
 
-async function lookupVietnameseMeaning(word, definition = "") {
-  // Google Translate's dictionary endpoint translates the word itself (EN -> VI),
-  // instead of translating an English dictionary definition and storing English text.
+async function lookupTranslatedMeaning(word, fromLanguage, toLanguage, definition = "") {
+  // Translate the source word itself into the selected target language.
   const queries = [word, definition].filter(Boolean);
   for (const query of queries) {
     try {
-      const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=vi&q=${encodeURIComponent(query)}`;
+      const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(fromLanguage)}&tl=${encodeURIComponent(toLanguage)}&q=${encodeURIComponent(query)}`;
       const translated = parseGoogleDictionaryTranslation(await fetchJson(url));
       if (translated) return translated;
     } catch (_) { /* Try MyMemory below / next query. */ }
   }
   try {
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=en%7Cvi`;
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(word)}&langpair=${encodeURIComponent(fromLanguage)}%7C${encodeURIComponent(toLanguage)}`;
     const data = await fetchJson(url);
     const translated = normalizeText(data?.responseData?.translatedText, 5000);
     if (translated && !/MYMEMORY WARNING|PLEASE SELECT/i.test(translated)) return translated;
@@ -157,12 +179,15 @@ async function lookupVietnameseMeaning(word, definition = "") {
   return "";
 }
 
-async function lookupVocabularyWord(rawWord) {
+async function lookupVocabularyWord(rawWord, languagePair = {}) {
   const word = normalizeText(rawWord, 80);
-  if (!/^[A-Za-z][A-Za-z'-]*$/.test(word)) {
-    return { ok: false, error: "Automatic lookup currently supports one English word at a time." };
+  const { fromLanguage, toLanguage } = normalizeLanguagePair(languagePair);
+  if (!word || !/^[\p{L}\p{M}][\p{L}\p{M}'’ -]*$/u.test(word)) {
+    return { ok: false, error: "Please select a valid word or short phrase." };
   }
 
+  // Keep the existing bilingual dictionary as the highest-quality default EN -> VI path.
+  if (fromLanguage === "en" && toLanguage === "vi" && /^[A-Za-z][A-Za-z'-]*$/.test(word)) {
   try {
     const entry = await lookupEnglishVietnameseEntry(word);
     if (entry) {
@@ -188,34 +213,48 @@ async function lookupVocabularyWord(rawWord) {
         pos,
         ipa,
         accent,
-        meaningLanguage: "vi",
+        meaningLanguage: toLanguage,
+        sourceLanguage: fromLanguage,
+        targetLanguage: toLanguage,
         source: "English–Vietnamese dictionary",
       };
     }
   } catch (_) {
     // Continue to independent public APIs if the bilingual dictionary is temporarily unavailable.
   }
+  }
 
-  // Fallback for entries not covered by the bilingual dictionary.
+  // Ask the dictionary provider for source-language metadata where it supports that language.
   let pos = "";
-  try {
-    const entries = await fetchJson(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`);
-    const firstMeaning = (Array.isArray(entries) ? entries[0]?.meanings?.[0] : null) || {};
-    pos = normalizeText(firstMeaning.partOfSpeech, 80);
-  } catch (_) { /* Other fields can still be retrieved. */ }
+  let dictionaryIpa = "";
+  if (!word.includes(" ")) {
+    try {
+      const entries = await fetchJson(`https://api.dictionaryapi.dev/api/v2/entries/${encodeURIComponent(fromLanguage)}/${encodeURIComponent(word)}`);
+      const firstEntry = Array.isArray(entries) ? entries[0] : null;
+      const firstMeaning = firstEntry?.meanings?.[0] || {};
+      pos = normalizeText(firstMeaning.partOfSpeech, 80);
+      if (fromLanguage !== "en") {
+        const phonetics = Array.isArray(firstEntry?.phonetics) ? firstEntry.phonetics : [];
+        dictionaryIpa = formatIpa(phonetics.find((item) => typeof item?.text === "string" && /\/.+\//.test(item.text))?.text);
+      }
+    } catch (_) { /* This provider does not cover every language; translation can still succeed. */ }
+  }
   const [ipa, meaning] = await Promise.all([
-    lookupUsIpa(word),
-    lookupVietnameseMeaning(word),
+    fromLanguage === "en" && /^[A-Za-z][A-Za-z'-]*$/.test(word) ? lookupUsIpa(word) : Promise.resolve(dictionaryIpa),
+    lookupTranslatedMeaning(word, fromLanguage, toLanguage),
   ]);
   if (!ipa && !meaning && !pos) {
     return { ok: false, error: "Could not find this word. You can still fill the fields manually." };
   }
-  return { ok: true, meaning, pos, ipa, accent: "US", meaningLanguage: "vi", source: "fallback APIs" };
+  return { ok: true, meaning, pos, ipa, accent: fromLanguage === "en" && ipa ? "US" : "", meaningLanguage: toLanguage, sourceLanguage: fromLanguage, targetLanguage: toLanguage, source: "translation / pronunciation providers" };
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "LOOKUP_WORD") {
-    lookupVocabularyWord(message.text).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message || "Lookup failed." }));
+    chrome.storage.local.get({ fromLanguage: DEFAULT_FROM_LANGUAGE, toLanguage: DEFAULT_TO_LANGUAGE }, (settings) => {
+      const pair = normalizeLanguagePair({ ...settings, ...message });
+      lookupVocabularyWord(message.text, pair).then(sendResponse).catch((error) => sendResponse({ ok: false, error: error.message || "Lookup failed." }));
+    });
     return true;
   }
   if (!message || message.type !== "SAVE_WORD") return false;
